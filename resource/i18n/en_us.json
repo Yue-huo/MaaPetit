@@ -192,7 +192,7 @@
   "option.Fishing_Catches.case.50": "50 fish",
   "option.Fishing_Catches.case.100": "100 fish",
   "option.CoastalFishing_AutoRadiantScreenshot.label": "Auto-save Radiant Catch Screenshots (experimental)",
-  "option.CoastalFishing_AutoRadiantScreenshot.description": "Saves one screenshot per Radiant catch, then resumes fishing.",
+  "option.CoastalFishing_AutoRadiantScreenshot.description": "Saves one screenshot per Radiant catch at the original game resolution when available. Otherwise, it saves the recognition frame.",
   "option.CoastalFishing_RadiantScreenshotMaskUid.label": "Hide UID in Screenshots",
   "option.CoastalFishing_RadiantScreenshotMaskUid.description": "On by default: blacks out the UID area in the bottom-right corner. Turning it off may leave your game UID visible in saved screenshots.",
   "option.CoastalFishing_RadiantScreenshotDir.label": "Screenshot Folder",
