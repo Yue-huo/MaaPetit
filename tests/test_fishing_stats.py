@@ -9,7 +9,7 @@ from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 import numpy as np
 
@@ -339,7 +339,64 @@ class CatchOcrFilteringTests(unittest.TestCase):
         )
         self.assertEqual(info, fv_mod.CatchOcrResult(name="青鱼", is_radiant=True))
 
-    def test_radiant_toast_saves_the_matching_frame_without_recapturing(self) -> None:
+    def test_radiant_dialogue_saves_original_pixels_and_restores_scale(self) -> None:
+        evidence = np.full((720, 1280, 3), 42, dtype=np.uint8)
+        for height in (1080, 1200):
+            with self.subTest(height=height), tempfile.TemporaryDirectory() as tmp:
+                raw = np.full((height, 1920, 3), 127, dtype=np.uint8)
+                raw[1, 1] = (5, 17, 33)
+                controller = Mock(resolution=(1920, height), cached_image=raw)
+                controller.post_screencap.return_value.wait.return_value.succeeded = True
+                rt = SimpleNamespace(controller=controller, log=Mock())
+                fv_mod._save_radiant_screenshot(rt, evidence, Path(tmp))
+                path, = Path(tmp).glob("*.png")
+                saved = fv_mod.cv2.imdecode(np.fromfile(path, dtype=np.uint8), fv_mod.cv2.IMREAD_COLOR)
+                self.assertEqual(saved.shape, raw.shape)
+                np.testing.assert_array_equal(saved[:-60], raw[:-60])
+                self.assertFalse(saved[-1, -1].any())
+                self.assertTrue(raw[-1, -1].all())
+                self.assertEqual(controller.method_calls, [
+                    call.set_screenshot_use_raw_size(True), call.post_screencap(), call.set_screenshot_use_raw_size(False),
+                ])
+
+    def test_original_capture_falls_back_without_leaving_raw_mode_on(self) -> None:
+        evidence = np.zeros((720, 1280, 3), dtype=np.uint8)
+        for case in ("same_size", "unavailable", "unsupported", "failed", "mismatch", "exception"):
+            with self.subTest(case=case), patch.object(fv_mod, "save_image") as save:
+                resolution = {"same_size": (1280, 720), "unavailable": (0, 0)}.get(case, (1920, 1080))
+                controller = Mock(resolution=resolution, cached_image=evidence.copy())
+                controller.set_screenshot_use_raw_size.return_value = case != "unsupported"
+                controller.post_screencap.return_value.wait.return_value.succeeded = case != "failed"
+                if case == "exception":
+                    controller.post_screencap.side_effect = RuntimeError("capture failed")
+                rt = SimpleNamespace(controller=controller, log=Mock())
+                fv_mod._save_radiant_screenshot(rt, evidence, Path("unused"))
+                self.assertIs(save.call_args.args[1], evidence)
+                toggles = controller.set_screenshot_use_raw_size.call_args_list
+                if case in ("same_size", "unavailable", "unsupported"):
+                    controller.post_screencap.assert_not_called()
+                    self.assertEqual(toggles, [call(True)] if case == "unsupported" else [])
+                else:
+                    self.assertEqual(toggles, [call(True), call(False)])
+
+    def test_radiant_toast_uses_original_only_while_visible(self) -> None:
+        evidence = np.zeros((720, 1280, 3), dtype=np.uint8)
+        evidence[398:408, 70:125] = 255
+        fv_mod.cv2.circle(evidence, (43, 411), 15, (255, 255, 255), -1)
+        for visible in (True, False):
+            with self.subTest(visible=visible), patch.object(fv_mod, "save_image") as save:
+                raw = fv_mod.cv2.resize(evidence, (2560, 1440)) if visible else np.zeros((1440, 2560, 3), np.uint8)
+                controller = Mock(resolution=(2560, 1440), cached_image=raw)
+                controller.post_screencap.return_value.wait.return_value.succeeded = True
+                rt = _FakeRuntime({fv_mod.CATCH_TOAST_ROI: [_FakeHit("青鱼（焕彩）", (68, 400, 100, 22), 0.99)]})
+                rt.controller = controller
+                rt.log = Mock()
+                fv_mod.recognize_catch_info(rt, toast_frames=(evidence,), screenshot_dir=Path("unused"), mask_screenshot_uid=False)
+                save.assert_called_once()
+                self.assertIs(save.call_args.args[1], raw if visible else evidence)
+                self.assertFalse(save.call_args.kwargs["full_frame"])
+
+    def test_radiant_toast_preserves_evidence_without_controller(self) -> None:
         frame = np.full((720, 1280, 3), 127, dtype=np.uint8)
         rt = _FakeRuntime({fv_mod.CATCH_TOAST_ROI: [
             _FakeHit("Regal Tang (Radiant) x1", (68, 400, 160, 22), 0.99),

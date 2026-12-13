@@ -730,10 +730,47 @@ def radiant_screenshot_dir(value: object) -> Path:
     return directory if directory.is_absolute() else app_root() / directory
 
 
-def _save_radiant_screenshot(runtime: _CatchOcrRuntime, frame: Frame | None, directory: Path, *, mask_uid: bool = True) -> None:
-    """Save the OCR evidence frame without taking a new capture or interrupting the task."""
+def _original_catch_frame(runtime: _CatchOcrRuntime, evidence: Frame) -> Frame | None:
+    """Request one unscaled frame without changing the recognition viewport."""
+    controller = getattr(runtime, "controller", None)
+    if controller is None or getattr(runtime, "stopped", False):
+        return None
+    try:
+        width, height = controller.resolution
+        if width <= 0 or height <= 0 or evidence.shape[:2] == (height, width):
+            return None
+        if not controller.set_screenshot_use_raw_size(True):
+            return None
+    except (AttributeError, OSError, RuntimeError):
+        return None
+
+    try:
+        job = controller.post_screencap().wait()
+        raw = controller.cached_image if job.succeeded else None
+    except (OSError, RuntimeError):
+        return None
+    finally:
+        # Input coordinates rely on the controller's normal screenshot scale.
+        if not controller.set_screenshot_use_raw_size(False):
+            raise RuntimeError("焕彩截图后无法恢复识别用的截图缩放。")
+
+    if not isinstance(raw, np.ndarray) or raw.shape[:2] != (height, width):
+        return None
+    return raw
+
+
+def _save_radiant_screenshot(
+    runtime: _CatchOcrRuntime, frame: Frame | None, directory: Path, *, mask_uid: bool = True, toast: bool = False,
+) -> None:
+    """Prefer the original game resolution while preserving the matching OCR frame as a fallback."""
     if not isinstance(frame, np.ndarray) or not frame.size:
         return
+    raw = _original_catch_frame(runtime, frame)
+    if raw is not None:
+        # Reeling buffers short-lived toasts. By the time OCR runs, the
+        # live screen may already show the idle HUD without the catch.
+        if not toast or score_catch_toast_frame(cv2.resize(raw, (1280, 720), interpolation=cv2.INTER_AREA)) > 0:
+            frame = raw
     try:
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
         path = directory / f"{stamp}-{uuid4().hex[:8]}.png"
@@ -756,12 +793,12 @@ def recognize_catch_info(
     """Recognize catch text, optionally saving the first frame with a radiant marker."""
     is_radiant = False
 
-    def note_radiant(info: CatchOcrResult, frame: Frame | None) -> None:
+    def note_radiant(info: CatchOcrResult, frame: Frame | None, *, toast: bool = False) -> None:
         nonlocal is_radiant
         if info.is_radiant and not is_radiant:
             is_radiant = True
             if screenshot_dir is not None:
-                _save_radiant_screenshot(runtime, frame, screenshot_dir, mask_uid=mask_screenshot_uid)
+                _save_radiant_screenshot(runtime, frame, screenshot_dir, mask_uid=mask_screenshot_uid, toast=toast)
 
     dialogue_info = _read_catch_dialogue(runtime, dialogue_frame) if dialogue_frame is not None else CatchOcrResult()
     best_name = dialogue_info.name
@@ -783,7 +820,7 @@ def recognize_catch_info(
             single_line=True,
         )
         info = extract_catch_info(t_texts, observed_rarity=frame_rarity)
-        note_radiant(info, frame)
+        note_radiant(info, frame, toast=True)
         best_name = _pick_better_catch_name(best_name, info.name)
         if _is_known_fish_name(best_name) and (screenshot_dir is None or is_radiant):
             return CatchOcrResult(name=best_name, is_radiant=is_radiant)
@@ -799,7 +836,7 @@ def recognize_catch_info(
             single_line=True,
         )
         info = extract_catch_info(s_texts)
-        note_radiant(info, toast_frames[0])
+        note_radiant(info, toast_frames[0], toast=True)
         best_name = _pick_better_catch_name(best_name, info.name)
         if _is_known_fish_name(best_name) and (screenshot_dir is None or is_radiant):
             return CatchOcrResult(name=best_name, is_radiant=is_radiant)
@@ -814,7 +851,7 @@ def recognize_catch_info(
             single_line=True,
         )
         info = extract_catch_info(l_texts)
-        note_radiant(info, live)
+        note_radiant(info, live, toast=True)
         if _is_known_fish_name(info.name):
             return CatchOcrResult(name=info.name, is_radiant=is_radiant)
     return CatchOcrResult(name=best_name, is_radiant=is_radiant)
