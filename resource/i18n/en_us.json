@@ -322,7 +322,7 @@
   "option.AutoCook_MaxBatch.label": "Auto-Max Batch Quantity per Round (5x)",
   "option.AutoCook_MaxBatch.description": "On by default. Before clicking Start Cooking each round, automatically clicks `+` until the quantity reaches 5x (or the current craftable maximum), fixing rounds where the game resets quantity back to 1 when purple ingredients are involved. Turn off to keep the slider untouched (recommended if using Purple & Below and you want to strictly avoid spilling into gold on a partial final stack).",
   "option.AutoCook_MiracleFeastScreenshot.label": "Auto-save Miracle Feast Screenshots (experimental)",
-  "option.AutoCook_MiracleFeastScreenshot.description": "Off by default. Uses OCR during rapid cooking results and pauses for 1.5 s before capturing a Miracle Feast. OCR may slow down results or miss the title.",
+  "option.AutoCook_MiracleFeastScreenshot.description": "Off by default. Uses OCR during rapid cooking results and pauses for 1.5 s before capturing a Miracle Feast at the original game resolution when available. OCR may slow down results or miss the title.",
   "option.AutoCook_MiracleFeastScreenshotDir.label": "Screenshot Folder",
   "option.AutoCook_MiracleFeastScreenshotDir.description": "Leave blank to use config/cooking_screenshots/miracle_feast under the project folder.",
   "option.AutoCook_MiracleFeastScreenshotMaskUid.label": "Hide UID in Screenshots",

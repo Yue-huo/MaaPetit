@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 import cv2
 import numpy as np
@@ -524,6 +524,37 @@ class TestCookingVision(unittest.TestCase):
                         np.testing.assert_array_equal(saved, screenshot)
                     else:
                         self.assertFalse(saved[-1, -1].any())
+
+    def test_miracle_feast_captures_after_pause_at_original_size_or_falls_back(self) -> None:
+        from maapetit.agent.action.cooking import _MiracleFeastScreenshot
+
+        before = np.zeros((720, 1280, 3), np.uint8)
+        after = np.full_like(before, 82)
+        raw = np.full((1200, 1920, 3), 154, np.uint8)
+        for success in (True, False):
+            with self.subTest(success=success), TemporaryDirectory() as tmp:
+                rt = _FakeAutoCookRuntime([after])
+                rt.find_text = Mock(return_value=SimpleNamespace(text="奇迹的盛宴"))
+                rt.sleep = Mock()
+                rt.controller = Mock(resolution=(1920, 1200), cached_image=raw)
+
+                def capture():
+                    rt.sleep.assert_called_once_with(1.5)
+                    return SimpleNamespace(wait=lambda: SimpleNamespace(succeeded=success))
+
+                rt.controller.post_screencap.side_effect = capture
+                state = _MiracleFeastScreenshot(Path(tmp))
+                self.assertTrue(state.try_capture(rt, before))
+                self.assertFalse(state.try_capture(rt, before))
+                rt.controller.post_screencap.assert_called_once()
+                self.assertEqual(rt.controller.set_screenshot_use_raw_size.call_args_list, [call(True), call(False)])
+                self.assertEqual(rt._idx, 0 if success else 1)
+                path, = Path(tmp).glob("*.png")
+                saved = cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_COLOR)
+                expected = raw if success else after
+                self.assertEqual(saved.shape, expected.shape)
+                np.testing.assert_array_equal(saved[:-60], expected[:-60])
+                self.assertFalse(saved[-1, -1].any())
 
     def test_miracle_feast_screenshot_failure_is_nonfatal(self) -> None:
         from maapetit.agent.action.cooking import _MiracleFeastScreenshot

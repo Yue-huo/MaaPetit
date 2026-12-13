@@ -379,6 +379,14 @@ class CatchOcrFilteringTests(unittest.TestCase):
                 else:
                     self.assertEqual(toggles, [call(True), call(False)])
 
+    def test_original_capture_restores_scale_and_propagates_stop(self) -> None:
+        controller = Mock(resolution=(1920, 1080))
+        controller.post_screencap.side_effect = tc_mod.TaskStopped()
+        rt = SimpleNamespace(controller=controller, log=Mock())
+        with self.assertRaises(tc_mod.TaskStopped):
+            fv_mod._save_radiant_screenshot(rt, np.zeros((720, 1280, 3), np.uint8), Path("unused"))
+        self.assertEqual(controller.set_screenshot_use_raw_size.call_args_list, [call(True), call(False)])
+
     def test_radiant_toast_uses_original_only_while_visible(self) -> None:
         evidence = np.zeros((720, 1280, 3), dtype=np.uint8)
         evidence[398:408, 70:125] = 255

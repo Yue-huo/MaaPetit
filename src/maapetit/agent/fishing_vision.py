@@ -20,7 +20,7 @@ import numpy as np
 
 from maapetit.agent.img_types import Frame
 from maapetit.agent.time_budget import timed_fn
-from maapetit.agent.daily.runtime import FULL_ROI, OCRHit, RESOURCE
+from maapetit.agent.daily.runtime import FULL_ROI, OCRHit, RESOURCE, capture_original_frame
 from maapetit.agent import debug_hud
 from maapetit.agent.diagnostics import save_image
 from maapetit.agent.fish_rarity import (
@@ -730,42 +730,14 @@ def radiant_screenshot_dir(value: object) -> Path:
     return directory if directory.is_absolute() else app_root() / directory
 
 
-def _original_catch_frame(runtime: _CatchOcrRuntime, evidence: Frame) -> Frame | None:
-    """Request one unscaled frame without changing the recognition viewport."""
-    controller = getattr(runtime, "controller", None)
-    if controller is None or getattr(runtime, "stopped", False):
-        return None
-    try:
-        width, height = controller.resolution
-        if width <= 0 or height <= 0 or evidence.shape[:2] == (height, width):
-            return None
-        if not controller.set_screenshot_use_raw_size(True):
-            return None
-    except (AttributeError, OSError, RuntimeError):
-        return None
-
-    try:
-        job = controller.post_screencap().wait()
-        raw = controller.cached_image if job.succeeded else None
-    except (OSError, RuntimeError):
-        return None
-    finally:
-        # Input coordinates rely on the controller's normal screenshot scale.
-        if not controller.set_screenshot_use_raw_size(False):
-            raise RuntimeError("焕彩截图后无法恢复识别用的截图缩放。")
-
-    if not isinstance(raw, np.ndarray) or raw.shape[:2] != (height, width):
-        return None
-    return raw
-
-
 def _save_radiant_screenshot(
     runtime: _CatchOcrRuntime, frame: Frame | None, directory: Path, *, mask_uid: bool = True, toast: bool = False,
 ) -> None:
     """Prefer the original game resolution while preserving the matching OCR frame as a fallback."""
     if not isinstance(frame, np.ndarray) or not frame.size:
         return
-    raw = _original_catch_frame(runtime, frame)
+    controller = None if getattr(runtime, "stopped", False) else getattr(runtime, "controller", None)
+    raw = capture_original_frame(controller, frame)
     if raw is not None:
         # Reeling buffers short-lived toasts. By the time OCR runs, the
         # live screen may already show the idle HUD without the catch.
