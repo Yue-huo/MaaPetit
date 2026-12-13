@@ -86,9 +86,13 @@ def _extract_ocr_hits(detail: RecognitionDetail | None) -> list[OCRHit]:
 
 
 def capture_original_frame(controller: Controller | None, reference: Frame) -> Frame | None:
-    """Return a fresh unscaled screenshot, or None to keep using normal captures."""
+    """Return unscaled game content without letterbox bars, or None for normal capture."""
     if controller is None:
         return None
+    session = active_session()
+    if session is not None:
+        # Use the session's current background policy before changing screenshot scale.
+        session.wait()
     try:
         width, height = controller.resolution
         if width <= 0 or height <= 0 or reference.shape[:2] == (height, width):
@@ -110,6 +114,10 @@ def capture_original_frame(controller: Controller | None, reference: Frame) -> F
 
     if raw is None or raw.shape != (height, width, 3):
         return None
+    if width * 10 == height * 16:
+        # Both UID masking and toast detection use coordinates relative to the game content.
+        viewport, _ = parse_game_frame(raw, DisplayProfile.FULLSCREEN)
+        return raw[viewport.top:viewport.top + viewport.height]
     return raw
 
 

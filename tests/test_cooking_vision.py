@@ -530,9 +530,11 @@ class TestCookingVision(unittest.TestCase):
 
         before = np.zeros((720, 1280, 3), np.uint8)
         after = np.full_like(before, 82)
-        raw = np.full((1200, 1920, 3), 154, np.uint8)
-        for success in (True, False):
-            with self.subTest(success=success), TemporaryDirectory() as tmp:
+        for success, bar in ((True, 0), (True, 60), (False, 0)):
+            with self.subTest(success=success, bar=bar), TemporaryDirectory() as tmp:
+                raw = np.zeros((1200, 1920, 3), np.uint8)
+                content = raw[bar:1200 - bar]
+                content[:] = 154
                 rt = _FakeAutoCookRuntime([after])
                 rt.find_text = Mock(return_value=SimpleNamespace(text="奇迹的盛宴"))
                 rt.sleep = Mock()
@@ -551,10 +553,10 @@ class TestCookingVision(unittest.TestCase):
                 self.assertEqual(rt._idx, 0 if success else 1)
                 path, = Path(tmp).glob("*.png")
                 saved = cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_COLOR)
-                expected = raw if success else after
-                self.assertEqual(saved.shape, expected.shape)
-                np.testing.assert_array_equal(saved[:-60], expected[:-60])
-                self.assertFalse(saved[-1, -1].any())
+                expected = (content if success else after).copy()
+                uid_h, uid_w = (30, 210) if success else (20, 140)
+                expected[-uid_h:, -uid_w:] = 0
+                np.testing.assert_array_equal(saved, expected)
 
     def test_miracle_feast_screenshot_failure_is_nonfatal(self) -> None:
         from maapetit.agent.action.cooking import _MiracleFeastScreenshot
