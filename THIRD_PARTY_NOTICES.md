@@ -29,3 +29,5 @@ JS 和 Rust 依赖的精确版本见 `client/pnpm-lock.yaml` 和 `client/src-tau
 搭配计算的服装属性、成长曲线、套装及关卡资料参考[无暖助手](https://nuan5.pro/score-calculate)，按本地游戏物品目录中的名称、部位和明确的变色对应关系建立映射。评分逻辑由本项目独立实现，参考该站公开的属性、标签、加成和取整规则。资料日期、来源链接及参考脚本的 SHA-256 记录于 `resource/data/wardrobe_scoring.json`；游戏数据权利归相应权利人。
 
 `resource/data/cuisine_ingredient_icons.npz` 的料理食材识别缩略图由 `scripts/build_cuisine_atlas.py` 依据 `client/src/data/aggregatorWikiIcons.json` 从 [星布谷地 BWIKI](https://wiki.biligame.com/xbgd/) 公开图标缩略生成，仅用于本地离线食材视觉识别；相关游戏图标与数据权利归相应权利人。
+
+`resource/data/flower_inventory.npz` 由 `scripts/build_flower_atlas.py` 根据[星布谷地 BWIKI 花卉图鉴](https://wiki.biligame.com/xbgd/花卉图鉴)的花苞与花株图标生成。`resource/data/flower_ui.npz` 包含从游戏界面提取的按钮与数字识别模板。两者仅用于本地离线识别，相关游戏素材权利归相应权利人。

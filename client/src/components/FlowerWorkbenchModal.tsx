@@ -3,6 +3,7 @@ import { DialogFrame } from './ui/DialogFrame';
 import { MobileNavTrigger } from './shell/MobileNavTrigger';
 import { FlowerFormula, FlowerHandbookDetail } from './handbook/FlowerHandbookDetail';
 import { FlowerBreedBoard } from './FlowerBreedBoard';
+import { FlowerPlacementPanel, useFlowerScan } from './FlowerPlacementPanel';
 import { FlowerBreedingChart } from './FlowerBreedingChart';
 import { ColorChip } from './FlowerColorChip';
 import { HandbookBack, HandbookCard, HandbookChoice, HandbookLayoutToggle, HandbookMark, HandbookProgressPill, HandbookSearch, HandbookSection,
@@ -493,12 +494,13 @@ export function FlowerWorkbenchModal({
     [baseRatePct, guestWaterCount, npcWaterCount],
   );
 
-  const changeInventory = (next: FlowerInventory) => {
+  const changeInventory = (next: FlowerInventory, keepLayout = false) => {
     setInventory(next);
     const { affectsPlan, remaining } = syncParentDraft(simFamily, parentColors, colorCounts, inventory, next);
-    if (affectsPlan) reSolve({ quantityMode: 'fixed_pair', colorCounts: remaining });
+    if (affectsPlan) (keepLayout ? updatePlan : reSolve)({ quantityMode: 'fixed_pair', colorCounts: remaining });
     else if (remaining !== colorCounts) updatePlan({ colorCounts: remaining });
   };
+  useFlowerScan(open, inventory, next => changeInventory(next, true));
 
   useEffect(() => {
     if (!open) {
@@ -1611,6 +1613,8 @@ export function FlowerWorkbenchModal({
                           ))}
                         </div>
                       )}
+                      <FlowerPlacementPanel rows={displayRows} cols={displayCols} cells={displayCells}
+                        obstacles={displayObstacles} computing={deferredParams !== solveParams} />
                     </div>
                   );
                 })()}

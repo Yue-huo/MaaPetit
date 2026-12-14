@@ -4,6 +4,7 @@ import {
   FLOWER_RECIPES,
   flowerKey,
   getFamilyColorTiers,
+  getFlowerIconName,
   type FlowerColorId,
   type FlowerFamilyId,
   type FlowerRecipe,
@@ -49,6 +50,24 @@ export function readInventory(): FlowerInventory {
   } catch {
     return {};
   }
+}
+
+/** Use the same language-independent names for both scanning and placing flowers. */
+export function mergeFlowerScan(inventory: FlowerInventory, counts: Record<string, unknown>) {
+  const next = { ...inventory };
+  const capped: string[] = [];
+  let matched = 0;
+  for (const { id } of FLOWER_FAMILIES) {
+    for (const { color } of getFamilyColorTiers(id)) {
+      const name = getFlowerIconName(id, color);
+      const qty = counts[name];
+      if (typeof qty !== 'number' || !Number.isSafeInteger(qty) || qty <= 0) continue;
+      next[flowerKey(id, color)] = clampQty(qty);
+      if (qty > MAX_FLOWER_STOCK) capped.push(`${name} ×${qty}`);
+      matched++;
+    }
+  }
+  return { next, matched, capped };
 }
 
 function hasParents({ parentA, parentB }: FlowerRecipe, a: number, b: number) {

@@ -52,6 +52,18 @@ Open **Flower Hybrid Workbench** to browse **14 flower families and 93 colors** 
 - **Collection**:
   - Locally tracks unlocked base seeds and hybrid colors across all 14 flower families.
 
+### Scanning stock and placing flowers
+
+The **Auto-place flowers** controls are always visible below the list of required flowers. Hover over the question mark next to the title to preview the instructions, or click it to open the help dialog.
+
+Use the Windows desktop client with the game in Simplified Chinese. Keep the game in the foreground. The assistant recognizes the current screen. From the main screen it presses K to enter construction mode. If the Items bar, Plants category or flower list is already open, it continues from there.
+
+- Select **Scan and sync only** on the planting board or under **Auto-place flowers** in the calculator. The assistant opens Plants, selects flowers and scrolls through the inventory. It adds buds and mature plants of the same color and counts each card once across overlapping pages. Only recognized colors replace board counts. Other counts stay unchanged. The board caps each color at 99 and reports higher totals. Scanning leaves the camera and map unchanged.
+- Stock the buds or plants listed above the layout, then start placement. Switch back to the game and leave the mouse alone. The assistant checks the full layout against game inventory, adding buds and mature plants of the same color. It reports any shortages or unreadable counts and places no flowers in either case. This check leaves the planting board unchanged.
+- Once stock is confirmed, the assistant switches to an overhead view at level 10 by default. You can turn this off and adjust the camera yourself.
+- The assistant moves the pointer to reveal the large grid and searches outward from the center of the visible map. The whole layout must fit, including empty squares for new buds. Marked obstacles and the outer grass border are excluded from the occupancy check. Placement begins as soon as a suitable area is found. If there is no room on screen, the assistant stops before dragging any flowers.
+- The assistant rechecks each target before dragging a flower, leaving existing flowers and items in place. If stock changes unexpectedly during placement or a drop cannot be confirmed, it stops and alerts you. Placed flowers stay in place. Review and save the result in the game.
+
 ## Cooking Recipe Workbench
 
 Open **Cooking Recipe Workbench** to search and match all **165 cooking recipes** in *Petit Planet* (**44** Simple, **43** Signature, **32** Banquet, **9** Free Cook, **25** Secret, **8** Miracle Feast, and **4** Mystery dishes):

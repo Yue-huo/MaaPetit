@@ -327,6 +327,28 @@ class Runtime:
         cx, cy = self._input_viewport().to_capture(x, y)
         return bool(self.controller.post_touch_move(cx, cy).wait().succeeded)
 
+    def cursor_position(self) -> tuple[int, int] | None:
+        """Read the foreground game's pointer in the same reference coordinates as move()."""
+        import ctypes
+        from ctypes import wintypes
+
+        from maapetit.agent.navigation.controller import Win32ForegroundInput
+
+        adapter = self._foreground_input()
+        if not isinstance(adapter, Win32ForegroundInput) or not adapter.foreground():
+            return None
+        point, rect = wintypes.POINT(), wintypes.RECT()
+        user = adapter.user32
+        with adapter._per_monitor_dpi():
+            if not (user.GetCursorPos(ctypes.byref(point))
+                    and user.ScreenToClient(adapter.hwnd, ctypes.byref(point))
+                    and user.GetClientRect(adapter.hwnd, ctypes.byref(rect))
+                    and 0 <= point.x < rect.right and 0 <= point.y < rect.bottom):
+                return None
+        viewport = self._input_viewport()
+        w, h = viewport.frame_size
+        return viewport.to_reference(round(point.x*w/rect.right), round(point.y*h/rect.bottom))
+
     def click(self, x: int, y: int, *, post_delay: float = 0.45, hold_alt: bool = False) -> bool:
         self._foreground_guard()
         viewport = self._input_viewport()
@@ -412,12 +434,13 @@ class Runtime:
         duration_ms: int = 160,
         end_hold_ms: int = 300,
         post_delay: float = 0.35,
+        contact: int = 0,
     ) -> bool:
-        self._foreground_guard()
+        self._foreground_guard(require_foreground=bool(contact))
         viewport = self._input_viewport()
         sx1, sy1 = viewport.to_capture(x1, y1)
         sx2, sy2 = viewport.to_capture(x2, y2)
-        if self._use_background_input():
+        if not contact and self._use_background_input():
             succeeded = bool(
                 self._foreground_input().swipe_window_pos(
                     (sx1, sy1),
@@ -439,11 +462,12 @@ class Runtime:
                     self.controller,
                     (sx1, sy1),
                     (sx2, sy2),
+                    contact=contact,
                     duration_ms=max(80, int(duration_ms)),
                     end_hold_ms=max(0, int(end_hold_ms)),
                     stopped=lambda: self.stopped,
                     ready=(adapter.foreground if adapter is not None else None),
-                    release_fallback=(lambda: adapter.force_release_mouse(0)) if adapter is not None else None,
+                    release_fallback=(lambda: adapter.force_release_mouse(contact)) if adapter is not None else None,
                 )
             )
         if succeeded and post_delay > 0:
