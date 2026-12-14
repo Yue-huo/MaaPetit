@@ -137,6 +137,18 @@ describe('last flower layout', () => {
     return loadFlowerPlan();
   }
 
+  it('keeps the last solver objective when reopening on another tab (#426)', () => {
+    const initial = defaultFlowerPlan();
+    expect(initial.objective).toBe('max_judgments');
+
+    const reopen = (plan: FlowerPlan, objective: FlowerPlan['objective']) =>
+      restore({ plan: flowerPlanSettings({ ...plan, objective }), showSimulator: false });
+    const expected = reopen(initial, 'max_expected');
+    expect(expected.showSimulator).toBe(false);
+    expect(expected.plan.objective).toBe('max_expected');
+    expect(reopen(expected.plan, 'max_judgments').plan.objective).toBe('max_judgments');
+  });
+
   it('retains recipes, priority and terrain while dropping old counts and saved cells', () => {
     const customObstacles = new Array<boolean>(49).fill(false);
     customObstacles[5] = true;
