@@ -168,7 +168,7 @@ def test_only_scan_skips_site_search_and_camera_and_writes_one_snapshot(monkeypa
     vision = Mock()
     vision.stacks.side_effect = [[stack(20, False)], [stack(20, False), stack(34)]]
     monkeypatch.setattr(action, "vision_for", lambda *_: vision)
-    run.run({"mode": "scan", "scan_id": "test", "auto_camera": True})
+    run.run({"mode": "scan", "scan_id": "test"})
     run.prepare_camera.assert_not_called()
     assert save.call_args.args[1] == {"id": "test", "counts": {"白百合": 54}}
     rt.swipe.assert_not_called()
@@ -196,7 +196,7 @@ def test_shortage_in_later_cells_blocks_whole_layout_and_reports_each_color(monk
         [stack(8), stack(1, name="黄百合")], [stack(1, name="黄百合")],
     ])
     with pytest.raises(PlacementError) as error:
-        run.run(dict(mode="place", auto_camera=True, rows=2, cols=3,
+        run.run(dict(mode="place", rows=2, cols=3,
                      cells=["白百合", None, "黄百合", "白百合", "黄百合", "青百合"]))
     assert "黄百合需 2 株，识别到 1 株，缺 1 株" in str(error.value)
     assert "青百合需 1 株，识别到 0 株，缺 1 株" in str(error.value)
@@ -224,7 +224,7 @@ def test_exact_combined_stock_allows_placement_without_changing_board(monkeypatc
         [stack(1), stack(2, name="青百合")],
         [stack(1), stack(1, False), stack(1, name="黄百合"), stack(3, name="青百合")],
     ])
-    run.run(dict(mode="place", auto_camera=True, rows=1, cols=4,
+    run.run(dict(mode="place", rows=1, cols=4,
                  cells=["白百合", None, "黄百合", "白百合"]))
     run.prepare_camera.assert_called_once()
     run.find_site.assert_called_once()
@@ -266,13 +266,30 @@ def test_unrecognized_screen_never_toggles_construction():
     rt.swipe.assert_not_called()
 
 
-def test_already_overhead_and_zoomed_skips_dragging_the_camera():
+@pytest.mark.parametrize("overhead", [True, False])
+@pytest.mark.parametrize("at_ten", [True, False])
+def test_camera_only_adjusts_unfinished_steps(overhead, at_ten):
     run = FlowerPlacement(Mock(stopped=False))
     run.vision = Mock()
-    run.grid = Mock(return_value=Grid((640, 320), (52., 0.), (0., 52.)))
+    run.grid = Mock(return_value=Grid((640, 320), (52., 0.), (0., 52.)) if overhead else None)
+    run.park = Mock(side_effect=["initial", "zoomed"])
+    run.vision.button.side_effect = lambda frame, name: (
+        None if name == "ten" and frame == "initial" and not at_ten else (1230, 130)
+    )
     run.prepare_camera()
-    run.rt.swipe.assert_not_called()
-    run.rt.click.assert_not_called()
+    assert run.rt.click.call_count == int(not at_ten)
+    contacts = [call.kwargs.get("contact", 0) for call in run.rt.swipe.call_args_list]
+    assert contacts == ([1] if not overhead else []) + ([0] if not at_ten else [])
+
+
+def test_unconfirmed_camera_stops_before_site_search(monkeypatch):
+    run = layout_with_inventory(monkeypatch, [[stack(1)]])
+    run.prepare_camera.side_effect = PlacementError("未确认已切到 10 层")
+    with pytest.raises(PlacementError, match="10 层"):
+        run.run(dict(mode="place", rows=1, cols=1, cells=["白百合"]))
+    run.find_site.assert_not_called()
+    run.place.assert_not_called()
+    action.write_json.assert_not_called()
 
 
 def test_failed_or_stopped_scan_never_writes(monkeypatch):

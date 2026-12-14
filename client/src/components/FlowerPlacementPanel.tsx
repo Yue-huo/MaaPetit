@@ -107,7 +107,7 @@ export function FlowerScanButton() {
   );
 }
 
-function PlacementHelp({ rows, cols, camera }: Pick<Layout, 'rows' | 'cols'> & { camera: boolean }) {
+function PlacementHelp({ rows, cols }: Pick<Layout, 'rows' | 'cols'>) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const returningFocus = useRef(false);
@@ -117,10 +117,7 @@ function PlacementHelp({ rows, cols, camera }: Pick<Layout, 'rows' | 'cols'> & {
       <section className="space-y-1">
         <h3 className="font-semibold text-text-primary">{t('flowerWorkbench.placement.start')}</h3>
         <p>{t('flowerWorkbench.placement.stock')}</p>
-        <p>
-          {!camera && t('flowerWorkbench.placement.manual')}
-          {t('flowerWorkbench.placement.autoLocate', { rows, cols })}
-        </p>
+        <p>{t('flowerWorkbench.placement.autoLocate', { rows, cols })}</p>
       </section>
       <section className="space-y-1">
         <h3 className="font-semibold text-text-primary">{t('flowerWorkbench.placement.check')}</h3>
@@ -153,11 +150,10 @@ function PlacementHelp({ rows, cols, camera }: Pick<Layout, 'rows' | 'cols'> & {
 export function FlowerPlacementPanel({ rows, cols, cells, obstacles, computing }: Layout) {
   const { t } = useTranslation();
   const { active, message } = usePlacement();
-  const [camera, setCamera] = useState(true);
   const available = isTauri() && isWindowsOS();
   const label = t('flowerWorkbench.placement.title');
   const place = () => void startTask(label, {
-    mode: 'place', rows, cols, cells: placementCells(cells, obstacles), obstacles, auto_camera: camera,
+    mode: 'place', rows, cols, cells: placementCells(cells, obstacles), obstacles,
   });
 
   return (
@@ -166,13 +162,8 @@ export function FlowerPlacementPanel({ rows, cols, cells, obstacles, computing }
         <div className="flex items-center gap-1 font-semibold text-text-primary">
           <Crosshair className="mr-0.5 size-4 text-accent" />
           {label}
-          <PlacementHelp rows={rows} cols={cols} camera={camera} />
+          <PlacementHelp rows={rows} cols={cols} />
         </div>
-        <label className="flex items-center gap-2 font-medium text-text-primary">
-          <input type="checkbox" checked={camera} disabled={!!active} className="accent-accent"
-            onChange={(event) => setCamera(event.target.checked)} />
-          {t('flowerWorkbench.placement.camera')}
-        </label>
         <div className="ml-auto flex flex-wrap items-center gap-2">
           <FlowerScanButton />
           {!active && (

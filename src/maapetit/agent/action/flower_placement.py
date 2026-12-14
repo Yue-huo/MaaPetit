@@ -149,11 +149,11 @@ class FlowerPlacement:
         else:
             self.log("正在调整到俯视。")
             if not self.rt.swipe(640, 160, 640, 596, duration_ms=550, contact=1):
-                raise PlacementError("未能调整俯视角度，请手动调整后关闭自动调镜头。")
+                raise PlacementError("未能调到俯视，请保持游戏在前台并松开鼠标后重试。")
         frame = self.park()
         selector = self.vision.button(frame, "selector")
         if not selector or not self.vision.button(frame, "plant"):
-            raise PlacementError("无法识别右侧层数控件，请手动调整镜头。")
+            raise PlacementError("无法识别右侧层数控件，请检查控件是否被遮挡后重试。")
         if not self.vision.button(frame, "ten"):
             self.log("正在调整到 10 层。")
             self.click(selector)
@@ -164,7 +164,7 @@ class FlowerPlacement:
                 raise PlacementError("调整镜头远近失败。")
             frame = self.park()
             if not self.vision.button(frame, "ten"):
-                raise PlacementError("未确认已切到 10 层，请手动调整后关闭自动调镜头。")
+                raise PlacementError("未确认已切到 10 层，请检查右侧层数后重试。")
 
     def current_menu(self):
         # Moving away clears hover tooltips. Wait for the tab transition before deciding.
@@ -358,8 +358,7 @@ class FlowerPlacement:
         self.log(f"正在核对整阵所需的 {len(required)} 种花色，共 {len(targets)} 株。")
         self.read_inventory(flowers, required)
         self.log("整阵库存充足。")
-        if params.get("auto_camera") is True:
-            self.prepare_camera()
+        self.prepare_camera()
         sites = self.find_site(params["rows"], params["cols"], params.get("obstacles", []))
         self.log("已找到空地，正在按行摆放。请保持镜头不动。")
         for target in targets:
