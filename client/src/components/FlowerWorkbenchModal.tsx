@@ -24,6 +24,7 @@ import {
   CUSTOM_GARDEN_MIN_SIZE,
   FLOWER_PLAN_KEY,
   MAX_MAX_FLOWER_COUNT,
+  canEditFlowerLayout,
   defaultFlowerTrial,
   flowerPlanSettings,
   getTargetPriority,
@@ -87,7 +88,6 @@ import {
   getNextUnlockableRecipes,
   getWaterBonusPct,
   solveMultiRecipeFlowerLayout,
-  type BoundaryMode,
   type BreedingTreeNode,
   type FlowerCategoryId,
   type FlowerColorId,
@@ -565,16 +565,13 @@ export function FlowerWorkbenchModal({
   const deferredParams = useDeferredValue(solveParams);
   const solvedLayout = useMemo(() => solveMultiRecipeFlowerLayout(deferredParams), [deferredParams]);
 
-  const displayRows = spaceMode === 'unbounded' ? solvedLayout.rows : customRows;
-  const displayCols = spaceMode === 'unbounded' ? solvedLayout.cols : customCols;
-  const displayObstacles = spaceMode === 'unbounded' ? solvedLayout.obstacles : customObstacles;
-  const displayBoundary: BoundaryMode = spaceMode === 'unbounded' ? 'open_grass' : boundaryMode;
-  const displayCells =
-    spaceMode === 'custom' && manualCells && manualCells.length === customRows * customCols
-      ? manualCells
-      : solvedLayout.cells;
-  const isManualOverride =
-    spaceMode === 'custom' && manualCells !== null && manualCells.length === customRows * customCols;
+  // 画布尺寸、障碍和花位取自同一次求解，避免调整地形时混用新旧网格。
+  const {
+    rows: displayRows, cols: displayCols, obstacles: displayObstacles, boundaryMode: displayBoundary,
+  } = solvedLayout;
+  const canEdit = canEditFlowerLayout(plan, deferredParams);
+  const isManualOverride = canEdit && manualCells !== null && manualCells.length === solvedLayout.cells.length;
+  const displayCells = isManualOverride ? manualCells : solvedLayout.cells;
 
   const evaluation = useMemo(
     () =>
@@ -635,8 +632,8 @@ export function FlowerWorkbenchModal({
   };
 
   const applyCustomCellAction = (index: number, isRightClick = false) => {
-    if (spaceMode !== 'custom') return;
     setPlan((prev) => {
+      if (!canEditFlowerLayout(prev, deferredParams)) return prev;
       if (customTool === 'obstacle' || prev.customObstacles[index]) {
         if (prev.customObstacles[index] === !isRightClick) return prev;
         const obstacles = [...prev.customObstacles];
@@ -1598,11 +1595,9 @@ export function FlowerWorkbenchModal({
                 <div className="rounded-2xl border border-border bg-bg-primary p-5 select-none space-y-3">
                   <div className="flex items-center justify-between gap-2 text-xs text-text-secondary">
                     <span>
-                      {spaceMode === 'unbounded'
+                      {displayBoundary === 'open_grass'
                         ? t('flowerWorkbench.boundaryOpenHint')
-                        : boundaryMode === 'open_grass'
-                          ? t('flowerWorkbench.boundaryOpenHint')
-                          : t('flowerWorkbench.boundaryWalledHint')}
+                        : t('flowerWorkbench.boundaryWalledHint')}
                     </span>
                     <div className="flex items-center gap-2">
                       {isManualOverride && (
@@ -1622,7 +1617,7 @@ export function FlowerWorkbenchModal({
                   </div>
 
                   {(() => {
-                    const showHalo = spaceMode === 'unbounded';
+                    const showHalo = deferredParams.spaceMode === 'unbounded';
                     const gridRows = showHalo ? displayRows + 2 : displayRows;
                     const gridCols = showHalo ? displayCols + 2 : displayCols;
                     const compactText = gridCols >= 8;
@@ -1635,7 +1630,7 @@ export function FlowerWorkbenchModal({
                           className={clsx(
                             'mx-auto rounded-2xl transition-colors',
                             denseGrid ? 'p-2' : 'p-2.5',
-                            spaceMode === 'custom' && boundaryMode === 'walled'
+                            displayBoundary === 'walled'
                               ? 'border-2 border-text-muted/45 bg-bg-secondary/40'
                               : 'border-2 border-dashed border-success/40 bg-success/5',
                           )}
@@ -1684,20 +1679,20 @@ export function FlowerWorkbenchModal({
                                 <button
                                   key={idx}
                                   type="button"
-                                  disabled={spaceMode === 'unbounded'}
+                                  disabled={!canEdit}
                                   onMouseDown={(e) => {
-                                    if (spaceMode !== 'custom') return;
+                                    if (!canEdit) return;
                                     e.preventDefault();
                                     setIsPainting(true);
                                     applyCustomCellAction(idx, e.button === 2);
                                   }}
                                   onMouseEnter={(e) => {
-                                    if (spaceMode === 'custom' && isPainting) {
+                                    if (canEdit && isPainting) {
                                       applyCustomCellAction(idx, (e.buttons & 2) !== 0);
                                     }
                                   }}
                                   onContextMenu={(e) => {
-                                    if (spaceMode !== 'custom') return;
+                                    if (!canEdit) return;
                                     e.preventDefault();
                                     applyCustomCellAction(idx, true);
                                   }}
@@ -1731,7 +1726,7 @@ export function FlowerWorkbenchModal({
                                           ? 'border-error ring-2 ring-error/45'
                                           : 'border-black/15 shadow-xs'
                                         : 'border-dashed border-border bg-bg-secondary/65',
-                                    spaceMode === 'custom' && 'hover:border-accent/60 cursor-pointer',
+                                    canEdit && 'hover:border-accent/60 cursor-pointer',
                                   )}
                                   style={
                                     isObstacle
@@ -1818,7 +1813,7 @@ export function FlowerWorkbenchModal({
                   })()}
 
                   <p className="text-center text-xs text-text-secondary">
-                    {spaceMode === 'unbounded'
+                    {deferredParams.spaceMode === 'unbounded'
                       ? t('flowerWorkbench.paintHintUnbounded')
                       : customTool === 'obstacle'
                         ? t('flowerWorkbench.paintHintObstacle')
@@ -2356,6 +2351,14 @@ export function FlowerWorkbenchModal({
                       )}
                     </div>
 
+                    {effectiveQuantityMode === 'fixed_pair' && inputs.cappedStock.size > 0 && (
+                      <p className="text-xs text-text-secondary" role="status">
+                        {t('flowerWorkbench.cappedStockHint', {
+                          stock: Array.from(inputs.cappedStock, ([color, n]) => `${getColorName(simFamily, color)} ×${n}`).join(' / '),
+                          limit: maxFlowerCount,
+                        })}
+                      </p>
+                    )}
                     {missingRecipes.length > 0 && !isManualOverride && (
                       <p className="text-xs text-text-secondary" role="status">
                         {t('flowerWorkbench.missingParents', {

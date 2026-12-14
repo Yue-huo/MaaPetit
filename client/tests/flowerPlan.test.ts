@@ -14,6 +14,7 @@ import {
 } from '@/utils/flowerHybrid';
 import {
   FLOWER_PLAN_KEY,
+  canEditFlowerLayout,
   defaultFlowerPlan,
   defaultFlowerTrial,
   flowerPlanSettings,
@@ -232,6 +233,17 @@ describe('parent quantities before solving', () => {
     expect(getInventoryLayoutInputs(winter.recipes, board, {}, 100).displayCounts.white).toBe(80);
   });
 
+  it('reports only capped board counts, once per visible color, and clears the hint when edited or uncapped', () => {
+    const board = {
+      ...stock, 'winter_adonis:white': 80, 'winter_adonis:cream': 51, 'winter_adonis:red': 99,
+    };
+    const capped = getInventoryLayoutInputs(winter.recipes, board, {}, 50);
+    expect(capped.cappedStock).toEqual(new Map([['white', 80], ['cream', 51]]));
+    const edited = getInventoryLayoutInputs(winter.recipes, board, { white: 0 }, 50);
+    expect([...edited.cappedStock]).toEqual([['cream', 51]]);
+    expect(getInventoryLayoutInputs(winter.recipes, board, {}, 80).cappedStock.size).toBe(0);
+  });
+
   it('saves visible changes together, with no partial updates above the board limit', () => {
     const edit = (cream: number) => getParentStockUpdate(stock, winter.family, {
       white: 41, orange: 0, cream,
@@ -257,6 +269,26 @@ describe('parent quantities before solving', () => {
     expect(getInventoryLayoutInputs(winter.recipes, empty).displayCounts.cream).toBe(0);
     expect(updateFlowerStock(empty, winter.family, 'cream', 0)).toBe(empty);
     expect(stock['winter_adonis:cream']).toBe(4);
+  });
+});
+
+describe('editing a deferred flower layout', () => {
+  const plan: FlowerPlan = {
+    ...defaultFlowerPlan(), simFamily: winter.family, spaceMode: 'custom',
+    customRows: 3, customCols: 5, customObstacles: new Array<boolean>(15).fill(false),
+  };
+  const solved: SolveMultiRecipeParams = { ...winter, spaceMode: 'custom', rows: 3, cols: 5 };
+
+  it('waits for the matching custom grid even when the previous grid has the same area', () => {
+    expect(canEditFlowerLayout(plan, { ...solved, spaceMode: 'unbounded' })).toBe(false);
+    expect(canEditFlowerLayout(plan, { ...solved, rows: 5, cols: 3 })).toBe(false);
+    expect(canEditFlowerLayout(plan, { ...solved, cols: 4 })).toBe(false);
+    expect(canEditFlowerLayout(plan, solved)).toBe(true);
+  });
+
+  it('does not paint the previous family or an unbounded grid', () => {
+    expect(canEditFlowerLayout({ ...plan, simFamily: 'lily' }, solved)).toBe(false);
+    expect(canEditFlowerLayout({ ...plan, spaceMode: 'unbounded' }, solved)).toBe(false);
   });
 });
 

@@ -94,12 +94,14 @@ export function getInventoryLayoutInputs(
 ) {
   const displayCounts: ParentCounts = {};
   const editedCounts: ParentCounts = {};
+  const cappedStock = new Map<FlowerColorId, number>();
   const colorCounts: ParentCounts = {};
   const available: FlowerRecipe[] = [];
   const missing: FlowerRecipe[] = [];
   const count = (family: FlowerFamilyId, color: FlowerColorId) => {
     const stock = inventory[flowerKey(family, color)] ?? 0;
     const value = Math.min(limit, draft[color] ?? stock);
+    if (draft[color] === undefined && stock > limit) cappedStock.set(color, stock);
     // 上限只约束试算，未手动修改的库存不能因截断而被写回。
     if (draft[color] !== undefined && draft[color] !== stock) editedCounts[color] = value;
     return value;
@@ -118,7 +120,7 @@ export function getInventoryLayoutInputs(
     colorCounts[parentA] = a;
     colorCounts[parentB] = b;
   }
-  return { displayCounts, editedCounts, colorCounts, recipes: available, missing };
+  return { displayCounts, editedCounts, cappedStock, colorCounts, recipes: available, missing };
 }
 
 export interface BreedRecommendation {

@@ -2288,6 +2288,7 @@ export default {
     editInventory: '打开种花看板',
     saveInventory: '保存到种花看板',
     restoreInventory: '还原',
+    cappedStockHint: '看板库存（{{stock}}）超过数量上限，当前每色最多按 {{limit}} 株试算。调高上限可使用全部库存。',
     stockLimitHint: '看板每色最多保存 {{max}} 株，超出时仅可试算。',
     missingParents: '亲本不足，暂时跳过「{{targets}}」。',
     targetPriority: '目标优先级',

@@ -2318,6 +2318,7 @@ export default {
     editInventory: '交配ボードを開く',
     saveInventory: '交配ボードに保存',
     restoreInventory: '元に戻す',
+    cappedStockHint: 'ボードの在庫（{{stock}}）が上限を超えているため、各色最大 {{limit}} 株で試算します。在庫をすべて使うには上限を引き上げてください。',
     stockLimitHint: '交配ボードに保存できるのは各色 {{max}} 株までです。それを超える株数では試算のみ行えます。',
     missingParents: '親株が足りないため「{{targets}}」を一時的に除外しています。',
     targetPriority: '目標の優先順位',

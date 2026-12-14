@@ -2347,6 +2347,7 @@ export default {
     editInventory: 'Open board',
     saveInventory: 'Save to Breeding Board',
     restoreInventory: 'Revert',
+    cappedStockHint: 'Board stock ({{stock}}) exceeds the current limit of {{limit}} plants per color. Raise Max to use all available plants.',
     stockLimitHint: 'The board holds up to {{max}} plants per color. Higher counts can only be used for simulations.',
     missingParents: 'Skipping {{targets}} until there are enough parents.',
     targetPriority: 'Target priority',

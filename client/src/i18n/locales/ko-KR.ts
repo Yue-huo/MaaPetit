@@ -2306,6 +2306,7 @@ export default {
     editInventory: '교배 보드 열기',
     saveInventory: '교배 보드에 저장',
     restoreInventory: '되돌리기',
+    cappedStockHint: '보드 재고({{stock}})가 상한을 초과해 색상별로 최대 {{limit}}주까지 계산합니다. 재고를 모두 사용하려면 상한을 높이세요.',
     stockLimitHint: '교배 보드에는 색상별로 최대 {{max}}주까지 저장할 수 있습니다. 이 수량을 넘으면 모의 계산만 가능합니다.',
     missingParents: '부모 꽃이 부족해 {{targets}}을(를) 잠시 제외합니다.',
     targetPriority: '목표 우선순위',

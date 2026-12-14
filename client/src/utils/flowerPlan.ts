@@ -8,6 +8,7 @@ import {
   type FlowerPlantCell,
   type FlowerRecipe,
   type QuantityMode,
+  type SolveMultiRecipeParams,
   type SolveObjective,
   type SpaceMode,
 } from './flowerHybrid';
@@ -118,6 +119,12 @@ export function switchFlowerFamily(plan: FlowerPlan, family: FlowerFamilyId): Fl
     colorCounts: {},
     manualCells: null,
   };
+}
+
+// 延迟求解期间仍显示上次的画布。行列互换时格数相同，但格子索引已改变。
+export function canEditFlowerLayout(plan: FlowerPlan, solved: SolveMultiRecipeParams) {
+  return plan.spaceMode === 'custom' && solved.spaceMode === 'custom' &&
+    plan.customRows === solved.rows && plan.customCols === solved.cols && plan.simFamily === solved.family;
 }
 
 const QUALITY_ORDER = ['common', 'blue', 'purple', 'gold'];
