@@ -2304,6 +2304,7 @@ export default {
     qtyModeInventory: 'ボードの在庫',
     editInventory: 'ボードで編集',
     missingParents: '親株が足りないため「{{targets}}」を除外しています。在庫が揃うと自動で配置に戻ります。',
+    startTrial: '試算する',
     simulationHint: '今回の試算専用です。交配ボードの在庫は変更されません。',
     targetPriority: '目標の優先順位',
     priority: {

@@ -2262,6 +2262,7 @@ export default {
     qtyModeInventory: '看板庫存',
     editInventory: '前往看板修改',
     missingParents: '親本不足，暫時略過「{{targets}}」。補足庫存後會自動加入排陣。',
+    startTrial: '暫時試算',
     simulationHint: '僅供本次試算，數量不會寫回種花看板。',
     targetPriority: '目標優先順序',
     priority: {

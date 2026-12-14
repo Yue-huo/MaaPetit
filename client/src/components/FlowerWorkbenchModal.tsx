@@ -21,7 +21,7 @@ import {
   CUSTOM_GARDEN_MIN_SIZE,
   FLOWER_PLAN_KEY,
   MAX_MAX_FLOWER_COUNT,
-  defaultFlowerPlan,
+  defaultFlowerTrial,
   flowerPlanSettings,
   getTargetPriority,
   loadFlowerPlan,
@@ -480,10 +480,10 @@ export function FlowerWorkbenchModal({
     if (affectsPlan) reSolve({ quantityMode: 'inventory', colorCounts: {} });
   };
 
-  // 工作台切走后组件仍挂载，重新进入时从看板排阵，不沿用临时试算。
+  const startTrial = () => reSolve({ quantityMode: 'fixed_pair' });
   useEffect(() => {
     if (!open) {
-      setPlan(prev => ({ ...defaultFlowerPlan(), ...flowerPlanSettings(prev), brushColor: activeRecipe?.parentA ?? null }));
+      setPlan(prev => ({ ...prev, ...defaultFlowerTrial(activeRecipe?.parentA ?? null) }));
     }
   }, [open, activeRecipe]);
 
@@ -2340,7 +2340,7 @@ export function FlowerWorkbenchModal({
                       </button>
                       <button
                         type="button"
-                        onClick={() => reSolve({ quantityMode: 'fixed_pair' })}
+                        onClick={startTrial}
                         className={clsx(
                           'rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors',
                           !useInventory && effectiveQuantityMode === 'fixed_pair'
@@ -2405,7 +2405,14 @@ export function FlowerWorkbenchModal({
                             {t('flowerWorkbench.missingParents', {
                               targets: activeRecipes.filter(r => !solveRecipes.includes(r))
                                 .map(r => getColorName(simFamily, r.result)).join(' / '),
-                            })}
+                            })}{' '}
+                            <button
+                              type="button"
+                              className="whitespace-nowrap font-semibold text-accent underline underline-offset-2"
+                              onClick={startTrial}
+                            >
+                              {t('flowerWorkbench.startTrial')}
+                            </button>
                           </p>
                         )}
                       </div>

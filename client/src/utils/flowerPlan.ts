@@ -54,6 +54,18 @@ export function flowerPlanSettings({
   };
 }
 
+/** 切离工作台只清除试算和摆花，防串色及浇水参数保留到本次使用结束。 */
+export function defaultFlowerTrial(brushColor: FlowerColorId | null) {
+  return {
+    quantityMode: 'inventory' as const,
+    colorCounts: {},
+    totalCount: 10,
+    customTool: 'obstacle' as const,
+    brushColor,
+    manualCells: null,
+  };
+}
+
 export function defaultFlowerPlan(): FlowerPlan {
   const first = getFamilyRecipes('moon_rose')[0];
   return {
@@ -61,9 +73,7 @@ export function defaultFlowerPlan(): FlowerPlan {
     activeTargets: [first.result],
     priorityMode: 'quality',
     customOrder: [],
-    quantityMode: 'inventory',
-    colorCounts: {},
-    totalCount: 10,
+    ...defaultFlowerTrial(first.parentA),
     strictNoByproduct: false,
     objective: 'max_judgments',
     guestWaterCount: 0,
@@ -74,9 +84,6 @@ export function defaultFlowerPlan(): FlowerPlan {
     customCols: 7,
     customObstacles: new Array<boolean>(49).fill(false),
     boundaryMode: 'open_grass',
-    customTool: 'obstacle',
-    brushColor: first.parentA,
-    manualCells: null,
   };
 }
 

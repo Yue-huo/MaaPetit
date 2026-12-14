@@ -2333,6 +2333,7 @@ export default {
     qtyModeInventory: 'Board inventory',
     editInventory: 'Edit on board',
     missingParents: 'Missing parents for {{targets}}. These targets will rejoin the layout when you restock.',
+    startTrial: 'Try a simulation',
     simulationHint: 'These counts are for this simulation only. Your board inventory stays unchanged.',
     targetPriority: 'Target priority',
     priority: {

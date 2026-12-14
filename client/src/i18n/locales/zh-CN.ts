@@ -2274,6 +2274,7 @@ export default {
     qtyModeInventory: '看板库存',
     editInventory: '去看板修改',
     missingParents: '亲本不足，暂时跳过「{{targets}}」。补齐库存后会自动参与排阵。',
+    startTrial: '临时试算',
     simulationHint: '仅用于本次试算，数量不会写回种花看板。',
     targetPriority: '目标优先级',
     priority: {

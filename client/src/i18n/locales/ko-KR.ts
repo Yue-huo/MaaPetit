@@ -2292,6 +2292,7 @@ export default {
     qtyModeInventory: '보드 재고',
     editInventory: '보드에서 수정',
     missingParents: '부모 꽃이 부족해 {{targets}}을(를) 제외했습니다. 재고를 채우면 자동으로 배치에 포함됩니다.',
+    startTrial: '임시 계산',
     simulationHint: '이번 계산에만 적용되며 교배 보드의 재고는 변경되지 않습니다.',
     targetPriority: '목표 우선순위',
     priority: {

@@ -12,6 +12,7 @@ import {
 import {
   FLOWER_PLAN_KEY,
   defaultFlowerPlan,
+  defaultFlowerTrial,
   flowerPlanSettings,
   getTargetPriority,
   loadFlowerPlan,
@@ -64,6 +65,21 @@ describe('flower layout target priority', () => {
     const equal = getTargetPriority('winter_adonis', ['white', 'blush', 'cream'], 'quality', []);
     expect(equal.ranks.blush).toBe(equal.ranks.cream);
     expect(equal.ordered.at(-1)).toBe('white');
+  });
+
+  it('reserves scarce spots before filling the highest-priority parent budget', () => {
+    const limited: SolveMultiRecipeParams = {
+      ...winter, spaceMode: 'custom', rows: 3, cols: 3,
+      colorCounts: { white: 8, orange: 50, cream: 2, sky_blue: 3 },
+    };
+    const quality = run(limited, 'quality');
+    expect(quality.layout.usedByColor).toMatchObject({ sky_blue: 3, cream: 1, orange: 1 });
+    expect(quality.checks.sky_blue).toBeGreaterThan(0);
+    const custom = run(limited, 'custom', ['sky_blue', 'frostwhite', 'cream']);
+    expect(custom.layout.usedByColor).toMatchObject({ cream: 2, sky_blue: 2, orange: 1 });
+    const balanced = run(limited, 'balanced');
+    expect(balanced.layout).toEqual(solveMultiRecipeFlowerLayout(limited));
+    expect(quality.result.targetJudgments).toBe(balanced.result.targetJudgments);
   });
 
   it('keeps terrain, wall and quantity constraints with max expected yield', () => {
@@ -147,6 +163,18 @@ describe('last flower layout', () => {
     expect(expected.showSimulator).toBe(false);
     expect(expected.plan.objective).toBe('max_expected');
     expect(reopen(expected.plan, 'max_judgments').plan.objective).toBe('max_judgments');
+  });
+
+  it('clears trial counts and hand placement without resetting session preferences', () => {
+    const prefs = { strictNoByproduct: true, guestWaterCount: 2, npcWaterCount: 3, baseRatePct: 10 };
+    const trial: FlowerPlan = {
+      ...defaultFlowerPlan(), ...prefs, quantityMode: 'fixed_pair', totalCount: 28,
+      colorCounts: { white: 13 }, customTool: 'plant', manualCells: [null],
+    };
+    const reset = { ...trial, ...defaultFlowerTrial('white') };
+    expect(reset).toEqual({ ...defaultFlowerPlan(), ...prefs, brushColor: 'white' });
+    const reopened = restore({ plan: flowerPlanSettings(reset), showSimulator: true });
+    expect(reopened.plan).toEqual(defaultFlowerPlan());
   });
 
   it('retains recipes, priority and terrain while dropping old counts and saved cells', () => {
