@@ -147,6 +147,24 @@ def test_missing_or_oblique_grid_not_accepted():
     assert grid_near(lattice(76, 0, .65), (640, 360)) is None
 
 
+def test_pointer_on_a_coarse_junction_still_locates_the_grid():
+    grid = grid_near(lattice(52, 0, 1.), (666, 334))
+    assert grid is not None
+    assert grid.pitch == pytest.approx(52, abs=1)
+    assert abs(grid.center[0]-666) == pytest.approx(26, abs=1)
+    assert abs(grid.center[1]-334) == pytest.approx(26, abs=1)
+
+
+def test_preview_half_step_cannot_replace_the_coarse_grid():
+    frame = lattice(52, 0, 1.)
+    # The held flower adds a diamond where its top edge meets the thin line.
+    frame[326:343, 632:649] = frame[326:343, 658:675]
+    grid = grid_near(frame, SCREEN_CENTER)
+    assert grid is not None
+    assert grid.center == pytest.approx(SCREEN_CENTER, abs=1)
+    assert grid.pitch == pytest.approx(52, abs=1)
+
+
 def test_only_scan_skips_site_search_and_camera_and_writes_one_snapshot(monkeypatch):
     monkeypatch.setattr(action, "sys", SimpleNamespace(platform="win32"))
     save = Mock()
@@ -304,7 +322,7 @@ def test_unconfirmed_reset_stops_before_camera_drag_or_placement(missing, messag
     run.vision.menu_stage.return_value = None
     run.grid = Mock()
     with pytest.raises(PlacementError, match=message):
-        run.prepare_camera()
+        run.prepare_camera(9, 9)
     assert run.rt.click.call_count == clicks
     run.rt.press_key.assert_not_called()
     run.rt.swipe.assert_not_called()
@@ -332,11 +350,74 @@ def test_camera_only_adjusts_unfinished_steps_after_reset(overhead, at_ten):
     run.vision.button.side_effect = lambda frame, name: (
         None if name == "ten" and frame == "initial" and not at_ten else (1230, 130)
     )
-    run.prepare_camera()
+    run.prepare_camera(9, 9)
     run.reset_heading.assert_called_once()
+    run.rt.hold_key.assert_not_called()
     assert run.rt.click.call_count == int(not at_ten)
     contacts = [call.kwargs.get("contact", 0) for call in run.rt.swipe.call_args_list]
     assert contacts == ([1] if not overhead else []) + ([0] if not at_ten else [])
+
+
+@pytest.mark.parametrize(("y", "key"), [(332, "backward"), (335, "forward")])
+def test_clipped_rows_nudge_towards_the_nearest_row_then_measure_again_while_held(y, key):
+    run = preview_fixture(mock_grid=False)
+    run.reset_heading = Mock()
+    clipped = Grid((666, y), (52.63, 0.), (0., 52.5))
+    assert not layout_points(clipped, 13, 13)
+    actual = Grid((666, 360), (52.7, 0.), (0., 52.5))
+    run.grid = Mock(side_effect=[clipped, Grid((666, 355), clipped.right, clipped.down), actual])
+    run.prepare_camera(13, 13)
+    run.rt.hold_key.assert_called_once_with(key, .065)
+    run.rt.drag_with_preview.assert_not_called()
+    run.preview_tile = Mock(side_effect=TilePreview)
+    site = run.find_site(13, 13, [])
+    assert run.preview_grid == actual
+    assert len(set(site)) == 169
+    assert run.preview_tile.call_count == 4
+    assert run.rt.drag_with_preview.call_count == 1
+    run.rt.hold_key.assert_called_once()
+
+
+@pytest.mark.parametrize("grid", [
+    None,
+    Grid((649, 361), (52.53, 0.), (0., 52.51)),
+    Grid((658, 332), (53., 0.), (0., 53.)),
+])
+def test_missing_grid_fitting_grid_or_horizontal_obstruction_does_not_pan(grid):
+    run = preview_fixture(mock_grid=False)
+    run.reset_heading = Mock()
+    run.grid = Mock(return_value=grid)
+    run.prepare_camera(13, 13)
+    run.rt.hold_key.assert_not_called()
+
+
+def test_nudge_rechecks_before_a_second_tap_and_never_chases_the_grid():
+    run = preview_fixture()
+    grid = Grid((666, 332), (52.63, 0.), (0., 52.5))
+    run.hover_grid = Mock(return_value=Grid((666, 335), grid.right, grid.down))
+    run.align_rows(grid, 13, 13)
+    assert [c.args for c in run.rt.hold_key.call_args_list] == [("backward", .065), ("forward", .065)]
+    run.hover_grid.assert_called_once()
+    run.rt.drag_with_preview.assert_not_called()
+
+
+def test_zoom_change_discards_the_old_grid_before_alignment():
+    run = preview_fixture(mock_grid=False)
+    run.reset_heading = Mock()
+    run.vision.selector_open.return_value = True
+    run.rt.capture.side_effect = None
+    run.park.side_effect = ["initial", "zoomed"]
+    run.vision.button.side_effect = lambda frame, name: (
+        None if name == "ten" and frame == "initial" else (1230, 130)
+    )
+    run.hover_grid = Mock(side_effect=[
+        Grid((640, 360), (76., 0.), (0., 76.)),
+        Grid((666, 332), (52.63, 0.), (0., 52.5)),
+        Grid((666, 355), (52.63, 0.), (0., 52.5)),
+    ])
+    run.prepare_camera(13, 13)
+    assert run.hover_grid.call_count == 3
+    run.rt.hold_key.assert_called_once_with("backward", .065)
 
 
 def test_unconfirmed_camera_stops_before_site_search(monkeypatch):
@@ -478,6 +559,15 @@ def test_layout_position_is_independent_of_where_the_grid_was_read(rows, cols):
     grid = Grid((650, 350), (50., 0.), (0., 50.))
     nearby = Grid(grid.point(-1, -2), grid.right, grid.down)
     assert layout_points(grid, rows, cols) == layout_points(nearby, rows, cols)
+
+
+def test_top_left_tile_can_be_reached_from_beside_the_name():
+    grid = Grid((666, 360), (52.7, 0.), (0., 52.5))
+    site = layout_points(grid, 13, 13)
+    assert len(set(site)) == 169
+    assert site[0] == (244, 45)
+    assert drag_point(site[0]) == (248, 50)
+    assert action.reachable(site[0], drag_point(site[0]), grid)
 
 
 def test_large_layout_stops_when_no_position_clears_both_remaining_controls():

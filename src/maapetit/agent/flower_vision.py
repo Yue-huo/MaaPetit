@@ -67,9 +67,12 @@ def grid_near(frame, cursor: Point, vertical_scale=1.0, horizontal_scale=1.0) ->
     if right is None or down is None:
         return None
     basis = np.array([right, down], dtype=float)
-    origin = points[np.argmin(np.linalg.norm(points-cursor, axis=1))]
-    offsets = np.rint((points-origin) @ np.linalg.inv(basis))
-    keep = np.linalg.norm(offsets @ basis + origin - points, axis=1) < 5
+    # The preview outline can create a false junction on a half-step right
+    # beside the pointer. Use the phase supported by the most intersections.
+    steps = np.rint(deltas @ np.linalg.inv(basis))
+    matches = np.linalg.norm(steps @ basis - deltas, axis=2) < 5
+    anchor = matches.sum(axis=1).argmax()
+    offsets, keep = steps[anchor], matches[anchor]
     if keep.sum() < 9:
         return None
     fit, _, rank, _ = np.linalg.lstsq(np.column_stack((offsets[keep], np.ones(keep.sum()))),
@@ -81,10 +84,10 @@ def grid_near(frame, cursor: Point, vertical_scale=1.0, horizontal_scale=1.0) ->
     if not (.90 < np.linalg.norm(u)/np.linalg.norm(v) < 1.11 and
             abs(u @ v) < .08*np.linalg.norm(u)*np.linalg.norm(v)):
         return None
+    # At a junction all four neighboring centers are valid lattice anchors.
+    # Landing on a particular tile is checked separately by its preview box.
     offset = (cursor-fit[2]) @ np.linalg.inv(basis)
     center = (np.floor(offset)+.5) @ basis + fit[2]
-    if np.linalg.norm(center-cursor) > .6*np.linalg.norm(u):
-        return None
     return Grid((round(float(center[0])), round(float(center[1]))),
                 (float(basis[0, 0]), float(basis[0, 1])),
                 (float(basis[1, 0]), float(basis[1, 1])))

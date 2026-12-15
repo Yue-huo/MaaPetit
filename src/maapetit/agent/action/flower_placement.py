@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass
-from math import ceil, dist
+from math import ceil, dist, remainder
 import sys
 
 from maa.custom_action import CustomAction
@@ -100,12 +100,11 @@ def over_load_meter(point: Point) -> bool:
 def drag_point(point: Point) -> Point:
     """Keep a held flower away from the camera scroll zones in 1280×720."""
     x, y = point
-    # A full-width layout may just clip the left end of the load label.
-    # reachable() still requires the pointer to stay inside the same tile.
+    # Move inward past either label only if reachable() confirms the same tile.
     if over_load_meter(point):
         x = 895
-    elif y < 70 and 245 <= x < 248:
-        x = 248  # Leave room for cursor rounding next to the name.
+    elif y < 70 and 240 <= x < 248:
+        x = 248  # Allow 5 px of grid fit error at the name boundary (245).
     return max(60, min(1220, x)), max(50, min(670, y))
 
 
@@ -249,14 +248,35 @@ class FlowerPlacement:
         self.click(moon)
         self.select_flowers()
 
-    def prepare_camera(self):
-        self.reset_heading()
-        self.log("正在检查俯视角度和镜头远近，请暂时松开鼠标。")
+    def hover_grid(self) -> Grid | None:
         for point in ((640, 320), MAP_CENTER):
             self.move(point, .25)
-            if self.grid(self.capture(), point):
-                break
-        else:
+            if grid := self.grid(self.capture(), point):
+                return grid
+        return None
+
+    def align_rows(self, grid: Grid | None, rows: int, cols: int):
+        # A junction at screen center splits the spare row across both edges.
+        # Key movement accelerates. Recheck between short taps, before dragging.
+        for attempt in range(2):
+            if not grid or layout_points(grid, rows, cols):
+                return
+            x, y = grid.center
+            shift = round(remainder(SCREEN_CENTER[1] - y, grid.down[1]))
+            centered = Grid((x, y + shift), grid.right, grid.down)
+            if not shift or not layout_points(centered, rows, cols):
+                return
+            self.log("正在微调镜头，让上下边缘的格子完整显示。")
+            self.rt.hold_key("forward" if shift > 0 else "backward", .065)
+            self.rt.sleep(.55)
+            if attempt == 0:
+                grid = self.hover_grid()
+
+    def prepare_camera(self, rows: int, cols: int):
+        self.reset_heading()
+        self.log("正在检查俯视角度和镜头远近，请暂时松开鼠标。")
+        grid = self.hover_grid()
+        if grid is None:
             self.log("正在调整到俯视。")
             if not self.rt.swipe(640, 160, 640, 596, duration_ms=550, contact=1):
                 raise PlacementError("未能调到俯视，请保持游戏在前台并松开鼠标后重试。")
@@ -275,6 +295,10 @@ class FlowerPlacement:
             frame = self.park()
             if not self.vision.button(frame, "ten"):
                 raise PlacementError("未确认已切到 10 层，请检查右侧层数后重试。")
+            grid = None  # The pitch has changed.
+        if rows == 13:
+            # Hover may guide a nudge, but only the held view decides placement.
+            self.align_rows(grid or self.hover_grid(), rows, cols)
 
     def current_menu(self):
         # Moving away clears hover tooltips. Wait for the tab transition before deciding.
@@ -564,7 +588,7 @@ class FlowerPlacement:
         self.log(f"正在核对整阵所需的 {len(required)} 种花色，共 {len(targets)} 株。")
         self.read_inventory(flowers, required)
         self.log("整阵库存充足。")
-        self.prepare_camera()
+        self.prepare_camera(params["rows"], params["cols"])
         sites = self.find_site(params["rows"], params["cols"], params.get("obstacles", []))
         self.log("定位完成，开始逐株摆放。请保持镜头不动。")
         for target in targets:
