@@ -663,6 +663,20 @@ def test_bottom_shading_needs_a_filled_preview_on_the_local_grid(color, blocked)
     assert preview_center(frame, expected, grid, blocked=blocked) is None
 
 
+def test_shaded_lily_needs_a_visible_bottom_edge_and_three_strong_edges():
+    grid = Grid((875, 685), (52., 0.), (0., 52.))
+    frame = np.zeros((720, 1280, 3), np.uint8)
+    color = (22, 92, 55)
+    frame[660:705, 850:901] = color
+    frame[705:711, 850:864] = color
+    assert preview_center(frame, grid.center, grid) == grid.center
+    frame[705:711, 850:864] = 0
+    assert preview_center(frame, grid.center, grid) is None
+    frame[705:711, 850:864] = color
+    frame[685:705, 895:901] = 0
+    assert preview_center(frame, grid.center, grid) is None
+
+
 def preview_fixture(*, mock_grid=True):
     rt = Mock(stopped=False)
     run = FlowerPlacement(rt)

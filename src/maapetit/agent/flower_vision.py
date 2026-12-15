@@ -136,11 +136,15 @@ def _edge_preview(mask, grid: Grid, left: int, top: int) -> bool:
     filled = tile.sum()
     if filled < .4*tile.size or mask.sum()-filled > .22*tile.size:
         return False
-    # A long item label can hide most of the left edge. Still require a
-    # visible segment there, and full support on the other three sides.
     cols, rows = tile.mean(axis=0), tile.mean(axis=1)
-    return bool(cols[:5].max() >= (.22 if y < 100 else .42) and cols[-5:].max() >= .42
-                and rows[:5].max() >= .42 and rows[-5:].max() >= .42)
+    west, east = cols[:5].max(), cols[-5:].max()
+    north, south = rows[:5].max(), rows[-5:].max()
+    # At the bottom a shaded lily can leave just a quarter of the lower
+    # edge visible. Only accept this with strong support on all other sides.
+    if y >= 600 and min(west, east, north) >= .60:
+        return bool(south >= .22)
+    # At the top a long item label can hide most of the left edge.
+    return bool(west >= (.22 if y < 100 else .42) and min(east, north, south) >= .42)
 
 
 def preview_center(frame, expected: Point, grid: Grid, *, blocked=False) -> Point | None:
