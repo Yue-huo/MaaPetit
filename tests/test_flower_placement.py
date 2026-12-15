@@ -180,14 +180,18 @@ def test_only_scan_skips_site_search_and_camera_and_writes_one_snapshot(monkeypa
     monkeypatch.setattr(action, "write_json", save)
     rt = Mock(stopped=False, capture_vertical_scale=1., capture_horizontal_scale=1.)
     run = FlowerPlacement(rt)
-    run.open_flowers = Mock(return_value="first")
+    run.park = Mock(return_value="first")
+    run.reset_heading = Mock()
     run.prepare_camera = Mock()
     run.find_site = Mock()
     run.pages = Mock(return_value=["first", "second"])
     vision = Mock()
+    vision.menu_stage.return_value = "flowers"
     vision.stacks.side_effect = [[stack(20, False)], [stack(20, False), stack(34)]]
     monkeypatch.setattr(action, "vision_for", lambda *_: vision)
     run.run({"mode": "scan", "scan_id": "test"})
+    run.reset_heading.assert_not_called()
+    rt.click.assert_not_called()
     run.prepare_camera.assert_not_called()
     assert save.call_args.args[1] == {"id": "test", "counts": {"白百合": 54}}
     rt.swipe.assert_not_called()
@@ -299,30 +303,43 @@ def test_camera_icon_matches_only_in_the_toolbar(icon, x, sy):
     assert vision.button(frame, "moon" if icon == "brush" else "brush") is None
 
 
-@pytest.mark.parametrize(("returned", "reopen"), [
+@pytest.mark.parametrize("start", ["hud", "items", "plants", "flowers"])
+@pytest.mark.parametrize(("returned", "remaining"), [
     ("items", [(800, 560), (265, 578)]),
     ("plants", [(265, 578)]),
     ("flowers", []),
 ])
-def test_reset_heading_clicks_once_per_icon_then_restores_flower_list(returned, reopen):
-    run = FlowerPlacement(Mock(stopped=False))
-    run.vision = Mock()
-    run.rt.capture.side_effect = ["sliding", "before", "animating", "paint"]
+def test_place_resets_heading_before_selecting_tabs_and_counting(monkeypatch, start, returned, remaining):
+    monkeypatch.setattr(action, "sys", SimpleNamespace(platform="win32"))
+    vision = Mock(names=["白百合"])
+    monkeypatch.setattr(action, "vision_for", lambda *_: vision)
+    rt = Mock(stopped=False)
+    run = FlowerPlacement(rt)
+    rt.ui.is_main_hud.side_effect = lambda frame: frame == "hud"
+    rt.capture.side_effect = [start, "sliding", "before", "animating", "paint"]
     buttons = {"brush": (175, 37), "moon": (80, 39), "plant": (800, 560), "flower": (265, 578)}
-    run.vision.button.side_effect = lambda frame, name: (
-        None if frame in ("sliding", "animating") else buttons.get(name)
+    vision.button.side_effect = lambda frame, name: (
+        None if frame in ("hud", "sliding", "animating") else buttons.get(name)
     )
+    vision.flowers_open.return_value = False  # The brush is available before opening Flowers.
     stages = ["items", "plants", "flowers"]
     run.park = Mock(side_effect=stages[stages.index(returned):])
-    run.vision.menu_stage.side_effect = lambda frame: frame
-    run.reset_heading()
-    assert [call.args for call in run.rt.click.call_args_list] == [(175, 37), (80, 39), *reopen]
-    run.rt.press_key.assert_not_called()
-    run.rt.swipe.assert_not_called()
+    vision.menu_stage.side_effect = lambda frame: frame
+    events = []
+    rt.press_key.side_effect = lambda key, **_: events.append(key) or True
+    rt.click.side_effect = lambda x, y, **_: events.append((x, y)) or True
+    run.read_inventory = Mock(side_effect=lambda frame, required: events.append(("stock", frame)))
+    run.prepare_camera = Mock(side_effect=lambda *_: events.append("zoom"))
+    run.find_site = Mock(return_value=[(640, 360)])
+    run.place = Mock()
+    run.run(dict(mode="place", rows=1, cols=1, cells=["白百合"]))
+    entry = ["construction"] if start == "hud" else []
+    assert events == [*entry, (175, 37), (80, 39), *remaining, ("stock", "flowers"), "zoom"]
+    run.place.assert_called_once()
 
 
 @pytest.mark.parametrize(("missing", "message", "clicks"), [
-    ("brush", "画笔", 0), ("moon", "月亮", 1), ("items", "无法确认当前步骤", 2),
+    ("brush", "画笔", 0), ("plant", "物品", 0), ("moon", "月亮", 1), ("items", "无法确认当前步骤", 2),
 ])
 def test_unconfirmed_reset_stops_before_camera_drag_or_placement(missing, message, clicks):
     run = FlowerPlacement(Mock(stopped=False))
@@ -331,7 +348,7 @@ def test_unconfirmed_reset_stops_before_camera_drag_or_placement(missing, messag
     run.vision.menu_stage.return_value = None
     run.grid = Mock()
     with pytest.raises(PlacementError, match=message):
-        run.prepare_camera(9, 9)
+        run.open_flowers("start", reset_heading=True)
     assert run.rt.click.call_count == clicks
     run.rt.press_key.assert_not_called()
     run.rt.swipe.assert_not_called()
@@ -360,7 +377,7 @@ def test_camera_only_adjusts_unfinished_steps_after_reset(overhead, at_ten):
         None if name == "ten" and frame == "initial" and not at_ten else (1230, 130)
     )
     run.prepare_camera(9, 9)
-    run.reset_heading.assert_called_once()
+    run.reset_heading.assert_not_called()
     run.rt.hold_key.assert_not_called()
     assert run.rt.click.call_count == int(not at_ten)
     contacts = [call.kwargs.get("contact", 0) for call in run.rt.swipe.call_args_list]
@@ -370,7 +387,6 @@ def test_camera_only_adjusts_unfinished_steps_after_reset(overhead, at_ten):
 @pytest.mark.parametrize(("y", "key"), [(332, "backward"), (335, "forward")])
 def test_clipped_rows_nudge_towards_the_nearest_row_then_measure_again_while_held(y, key):
     run = preview_fixture(mock_grid=False)
-    run.reset_heading = Mock()
     clipped = Grid((666, y), (52.63, 0.), (0., 52.5))
     assert not layout_points(clipped, 13, 13)
     actual = Grid((666, 360), (52.7, 0.), (0., 52.5))
@@ -394,7 +410,6 @@ def test_clipped_rows_nudge_towards_the_nearest_row_then_measure_again_while_hel
 ])
 def test_missing_grid_fitting_grid_or_horizontal_obstruction_does_not_pan(grid):
     run = preview_fixture(mock_grid=False)
-    run.reset_heading = Mock()
     run.grid = Mock(return_value=grid)
     run.prepare_camera(13, 13)
     run.rt.hold_key.assert_not_called()
@@ -412,7 +427,6 @@ def test_nudge_rechecks_before_a_second_tap_and_never_chases_the_grid():
 
 def test_zoom_change_discards_the_old_grid_before_alignment():
     run = preview_fixture(mock_grid=False)
-    run.reset_heading = Mock()
     run.vision.selector_open.return_value = True
     run.rt.capture.side_effect = None
     run.park.side_effect = ["initial", "zoomed"]

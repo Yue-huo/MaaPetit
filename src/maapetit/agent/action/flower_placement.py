@@ -237,18 +237,16 @@ class FlowerPlacement:
                 self.rt.sleep(.2)
             frame = self.capture()
             point = self.vision.button(frame, name)
-            if point:
-                return frame, point
+            if point and (name != "brush" or self.vision.button(frame, "plant")):
+                return point
         raise PlacementError(error)
 
     def reset_heading(self):
         self.log("正在通过画笔回正镜头。")
-        frame, brush = self.wait_camera_icon("brush", "未识别到左上角的画笔，无法回正镜头。")
-        self.check_bar(frame)
+        brush = self.wait_camera_icon("brush", "未识别到左上角的画笔或「物品」底栏，无法回正镜头。")
         self.click(brush)
-        _, moon = self.wait_camera_icon("moon", "未识别到月亮图标，请返回「物品」后重试。")
+        moon = self.wait_camera_icon("moon", "未识别到月亮图标，请返回「物品」后重试。")
         self.click(moon)
-        self.select_flowers()
 
     def hover_grid(self) -> Grid | None:
         for point in ((640, 320), MAP_CENTER):
@@ -275,7 +273,6 @@ class FlowerPlacement:
                 grid = self.hover_grid()
 
     def prepare_camera(self, rows: int, cols: int):
-        self.reset_heading()
         self.log("正在检查俯视角度和镜头远近，请暂时松开鼠标。")
         grid = self.hover_grid()
         if grid is None:
@@ -314,17 +311,17 @@ class FlowerPlacement:
             raise PlacementError("无法确认当前步骤，请展开星球建设的「物品」底栏。")
         return stage, frame
 
-    def open_flowers(self, frame):
+    def open_flowers(self, frame, *, reset_heading=False):
         if not self.vision.button(frame, "plant") and not self.vision.button(frame, "selector"):
             if not self.rt.ui.is_main_hud(frame):
                 raise PlacementError("未识别到游戏主界面或星球建设，已停止操作。")
             self.log("已在主界面，正在进入星球建设。")
             if not self.rt.press_key("construction", post_delay=1.4):
                 raise PlacementError("无法打开星球建设。")
-        return self.select_flowers()
-
-    def select_flowers(self):
-        """Resume from the visible Items tab, including after the camera reset."""
+        # Returning from the brush can reset the bottom tabs. Select them only
+        # after returning to Items. Inventory-only scans leave the camera alone.
+        if reset_heading:
+            self.reset_heading()
         stage, frame = self.current_menu()
         if stage == "items":
             self.log("已在星球建设，正在打开「植物」。")
@@ -600,7 +597,7 @@ class FlowerPlacement:
         if params.get("mode") != "place":
             raise PlacementError("请从花朵工作台启动。")
         targets = parse_targets(params, self.vision.names)
-        flowers = self.open_flowers(frame)
+        flowers = self.open_flowers(frame, reset_heading=True)
         required = Counter(t.name for t in targets)
         self.log(f"正在核对整阵所需的 {len(required)} 种花色，共 {len(targets)} 株。")
         self.read_inventory(flowers, required)
