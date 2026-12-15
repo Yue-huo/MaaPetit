@@ -104,6 +104,26 @@ def hover_state(bare, hovered, grid: Grid) -> str:
     return "unknown"
 
 
+def camera_moved(before, current) -> bool:
+    """Measure ground translation away from the toolbar and the inventory.
+
+    A full-cell pan can leave a valid green outline at exactly the old screen
+    position. Use independent ground patches, ignoring the moving preview.
+    """
+    shifts = []
+    for y in (208, 380):
+        for x in (220, 430, 640, 850, 1060):
+            patch = before[y-60:y+60:2, x-60:x+60:2, 1]
+            if patch.std() < 3:
+                continue
+            area = current[y-136:y+136:2, x-136:x+136:2, 1]
+            scores = cv2.matchTemplate(area, patch, cv2.TM_CCOEFF_NORMED)
+            _, score, _, (dx, dy) = cv2.minMaxLoc(scores)
+            if score > .66:
+                shifts.append(((dx-38)*2, (dy-38)*2))
+    return len(shifts) >= 3 and bool(np.abs(np.median(shifts, axis=0)).max() >= 4)
+
+
 def preview_center(frame, expected: Point, grid: Grid) -> Point | None:
     """A valid dragged flower has four bright green edges. A conflict has red stripes."""
     x, y = expected
@@ -112,13 +132,14 @@ def preview_center(frame, expected: Point, grid: Grid) -> Point | None:
     left, top = max(0, x-radius), max(0, y-radius)
     crop = frame[top:y+radius+1, left:x+radius+1]
     b, g, r = crop.astype(np.int16).transpose(2, 0, 1)
-    green = (g >= 192) & (g-b > 94) & (g-r > 48)
-    # Project the outline onto both axes. The flower can obscure part of an
-    # edge, but solid grass or isolated green details must not count as a box.
+    # The bottom of the screen is shaded even when the cards disappear. The
+    # outline also blends with yellow ground markings and can fill the tile.
+    green = (g >= 128) & (10*b <= 3*g) & (r <= g) & (5*r >= 2*g)
+    # Require both pairs of opposing edges to span a full coarse square.
     center = []
     for axis, length, span, origin in ((0, width, height, left), (1, height, width, top)):
-        edges = np.flatnonzero(green.sum(axis=axis) >= .48*span)
-        if not 2 <= len(edges) <= .35*length or not .82*length <= edges[-1]-edges[0] <= 1.12*length:
+        edges = np.flatnonzero(green.sum(axis=axis) >= .42*span)
+        if len(edges) < 2 or not .82*length <= edges[-1]-edges[0] <= 1.12*length:
             return None
         center.append(origin + int((edges[0]+edges[-1]+1)//2))
     if abs(center[0]-x) > .32*width or abs(center[1]-y) > .32*height:

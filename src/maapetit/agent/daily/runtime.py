@@ -335,6 +335,9 @@ class Runtime:
         if not self.move(*start):
             raise RuntimeError("无法定位拖动起点。")
         self.sleep(.06)
+        pointer = self.cursor_position()
+        if pointer is None or max(abs(pointer[0]-start[0]), abs(pointer[1]-start[1])) > 5:
+            raise RuntimeError("鼠标未到达拖动起点，已停止操作。")
         adapter = self._foreground_input()
         commit = False
         adapter.mouse_down(0)
