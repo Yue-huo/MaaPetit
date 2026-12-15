@@ -16,6 +16,7 @@ from maapetit.agent.flower_vision import (
     over_load_meter, preview_center, vision_for,
 )
 from maapetit.agent.game_view import REFERENCE_VIEWPORT, DisplayProfile, GameViewport
+from maapetit.agent.navigation.models import NavigationError
 from maapetit.agent.registration import agent_action
 from maapetit.agent.task_control import TaskStopped
 from maapetit.paths import app_root
@@ -674,7 +675,9 @@ class FlowerPlacementAction(CustomAction):
         params = parse_custom_param(argv.custom_action_param)
         try:
             placement.run(params)
-        except PlacementError as error:
+        except TaskStopped:
+            raise
+        except (PlacementError, NavigationError, RuntimeError) as error:
             progress = f" {placement.progress()}" if placement.placed or placement.skipped else ""
             placement.log(f"已停止。{error}{progress}")
             return False

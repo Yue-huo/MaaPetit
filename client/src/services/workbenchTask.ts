@@ -30,7 +30,7 @@ export async function runWorkbenchTask({
   signal: AbortSignal;
   onStarted?: () => void;
   onSuccess?: () => Promise<void>;
-  failureDetail?: () => string;
+  failureDetail?: () => Promise<string>;
   poll?: () => Promise<void>;
 }) {
   let release: (() => void) | undefined;
@@ -99,7 +99,7 @@ export async function runWorkbenchTask({
     if (poll) timer = window.setInterval(() => void poll(), 400);
     const outcome = await waitForTaskResult(ids[0], { signal });
     check();
-    if (outcome !== 'succeeded') throw new Error(failureDetail?.() || `${label}未完成，请查看日志。`);
+    if (outcome !== 'succeeded') throw new Error((await failureDetail?.()) || `${label}未完成，请查看日志。`);
     if (onSuccess) await onSuccess();
     else if (!poll) toast.success(`${label}完成`);
   } catch (error) {

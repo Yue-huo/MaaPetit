@@ -1,3 +1,4 @@
+from inspect import unwrap
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -15,6 +16,8 @@ from maapetit.agent.flower_vision import (
     FlowerVision, Grid, Stack, camera_moved, drop_visible, grid_near, preview_center,
 )
 from maapetit.agent.game_view import REFERENCE_VIEWPORT, GameViewport, parse_game_frame
+from maapetit.agent.navigation.controller import Win32ForegroundInput, swipe_controller
+from maapetit.agent.navigation.models import NavigationError
 from maapetit.agent.task_control import TaskStopped
 
 
@@ -1321,6 +1324,33 @@ def test_missed_recall_returns_to_a_confirmed_red_tile_before_retrying():
     run.rt.hold_key.assert_called_once_with("stow_tool", .16)
 
 
+@pytest.mark.parametrize("error", [PlacementError, NavigationError, RuntimeError, TaskStopped])
+def test_placement_action_reports_failures_with_progress_but_propagates_stop(monkeypatch, error):
+    rt = Mock(stopped=False)
+    monkeypatch.setattr(action, "Runtime", lambda context: rt)
+
+    def fail(placement, params):
+        placement.placed = 1
+        raise error("无法继续。")
+
+    monkeypatch.setattr(FlowerPlacement, "run", fail)
+    run = unwrap(action.FlowerPlacementAction.run)
+    argv = SimpleNamespace(custom_action_param="{}")
+    if error is TaskStopped:
+        with pytest.raises(TaskStopped):
+            run(None, None, argv)
+        rt.log.assert_not_called()
+    else:
+        assert run(None, None, argv) is False
+        rt.log.assert_called_once_with("【自动摆阵】已停止。无法继续。 已摆放 1 株。")
+
+
+def test_swipe_without_end_hold_preserves_contact():
+    controller = Mock()
+    assert swipe_controller(controller, (20, 60), (30, 120), contact=1)
+    controller.post_swipe.assert_called_once_with(20, 60, 30, 120, 160, contact=1)
+
+
 @pytest.mark.parametrize("result", ["drop", "recall", "stop"])
 def test_drag_recall_precedes_mouse_release_even_on_stop(result):
     rt = Mock(stopped=False)
@@ -1328,7 +1358,12 @@ def test_drag_recall_precedes_mouse_release_even_on_stop(result):
     rt.cursor_position.return_value = (630, 650)
     events = []
     adapter = rt._foreground_input.return_value
-    adapter.mouse_down.side_effect = lambda _: events.append("down")
+
+    def press(button, *, verify_position):
+        verify_position()
+        events.append("down")
+
+    adapter.mouse_down.side_effect = press
     adapter.release_mouse.side_effect = lambda _: events.append("up")
     rt.controller.post_click_key.side_effect = lambda key: events.append(key) or Mock()
 
@@ -1348,12 +1383,20 @@ def test_drag_recall_precedes_mouse_release_even_on_stop(result):
 
 
 @pytest.mark.parametrize("pointer", [None, (620, 650)])
-def test_drag_never_presses_if_the_game_did_not_receive_the_initial_move(pointer):
+def test_drag_checks_pointer_after_regaining_focus_before_pressing(pointer, monkeypatch):
     rt = Mock(stopped=False)
-    rt.cursor_position.return_value = pointer
+    rt.cursor_position.return_value = (630, 650)
+    adapter = rt._foreground_input.return_value
+    adapter.buttons = set()
+    adapter.check.side_effect = lambda: setattr(rt.cursor_position, "return_value", pointer)
+    adapter.mouse_down.side_effect = Win32ForegroundInput.mouse_down.__get__(adapter)
+    send = Mock()
+    monkeypatch.setattr("maapetit.agent.navigation.controller.send_mouse", send)
     with pytest.raises(RuntimeError, match="起点"):
         Runtime.drag_with_preview(rt, (630, 650), Mock(), cancel_key="stow_tool")
-    rt._foreground_input.return_value.mouse_down.assert_not_called()
+    adapter.check.assert_called_once()
+    assert not adapter.buttons
+    send.assert_not_called()
 
 
 @pytest.mark.parametrize("center", [(408, 38), (53, 341), (1232, 315), (408, 683)])

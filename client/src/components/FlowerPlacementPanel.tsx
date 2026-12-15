@@ -4,7 +4,7 @@ import { AlertTriangle, CircleHelp, Crosshair, Play, ScanSearch, Square } from '
 import { invoke } from '@tauri-apps/api/core';
 import { toast } from 'sonner';
 import { create } from 'zustand';
-import { useAppStore } from '@/stores/appStore';
+import { FLOWER_INSTANCE_ID, trackFlowerProgress } from '@/services/flowerPlacementProgress';
 import { runWorkbenchTask } from '@/services/workbenchTask';
 import { isTauri, isWindowsOS } from '@/utils/paths';
 import { mergeFlowerScan, type FlowerInventory } from '@/utils/flowerBoard';
@@ -29,7 +29,7 @@ const usePlacement = create<{
 
 // Apply the completed scan to the latest board, even if the user switched tabs during the task.
 export function useFlowerScan(open: boolean, inventory: FlowerInventory, apply: (next: FlowerInventory) => void) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const scan = usePlacement(state => state.scan);
   useEffect(() => {
     if (!open || !scan) return;
@@ -43,8 +43,11 @@ export function useFlowerScan(open: boolean, inventory: FlowerInventory, apply: 
     const message = t('flowerWorkbench.placement.synced', { count: matched });
     usePlacement.setState({ message });
     toast.success(message);
-    if (capped.length) toast.warning(t('flowerWorkbench.placement.capped', { names: capped.join('、') }));
-  }, [open, inventory, apply, scan, t]);
+    if (capped.length) {
+      const names = new Intl.ListFormat(i18n.language, { type: 'unit' }).format(capped);
+      toast.warning(t('flowerWorkbench.placement.capped', { names }));
+    }
+  }, [open, inventory, apply, scan, t, i18n.language]);
 }
 
 async function startTask(label: string, params: Record<string, unknown>, onSuccess?: () => Promise<void>) {
@@ -52,22 +55,13 @@ async function startTask(label: string, params: Record<string, unknown>, onSucce
   const active = new AbortController();
   const stop = () => active.abort();
   usePlacement.setState({ active, message: '' });
-  const unsubscribe = useAppStore.subscribe(
-    state => state.instanceLogs[state.activeInstanceId ?? ''],
-    logs => {
-      const message = logs?.[logs.length - 1]?.message;
-      if (message?.startsWith('【自动摆阵】')) usePlacement.setState({ message: message.slice(6) });
-    },
-  );
+  const { unsubscribe, failureDetail } = trackFlowerProgress(message => usePlacement.setState({ message }));
   document.addEventListener('mxu-stop-tasks', stop);
   try {
     await runWorkbenchTask({
-      instanceId: 'maapetit-flower', taskName: 'flower_placement', label,
+      instanceId: FLOWER_INSTANCE_ID, taskName: 'flower_placement', label,
       entry: 'MaaPetit_FlowerPlacement', signal: active.signal, params, onSuccess,
-      failureDetail: () => {
-        const { message } = usePlacement.getState();
-        return message.startsWith('已停止') ? message : '';
-      },
+      failureDetail,
     });
   } finally {
     document.removeEventListener('mxu-stop-tasks', stop);

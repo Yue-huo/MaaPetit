@@ -4,6 +4,7 @@ import {
   FLOWER_RECIPES,
   flowerKey,
   getFamilyColorTiers,
+  getFlowerDisplayName,
   getFlowerIconName,
   type FlowerColorId,
   type FlowerFamilyId,
@@ -63,7 +64,7 @@ export function mergeFlowerScan(inventory: FlowerInventory, counts: Record<strin
       const qty = counts[name];
       if (typeof qty !== 'number' || !Number.isSafeInteger(qty) || qty <= 0) continue;
       next[flowerKey(id, color)] = clampQty(qty);
-      if (qty > MAX_FLOWER_STOCK) capped.push(`${name} ×${qty}`);
+      if (qty > MAX_FLOWER_STOCK) capped.push(`${getFlowerDisplayName(id, color)} ×${qty}`);
       matched++;
     }
   }
