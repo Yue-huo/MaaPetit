@@ -132,7 +132,7 @@ def _preview_span(mask, width: float, height: float, left: int, top: int) -> Poi
 
 
 def _edge_preview(mask, grid: Grid, left: int, top: int) -> bool:
-    """Check the edges of a locally measured cell partly covered by the HUD."""
+    """Check all four edges when the HUD or ground markings obscure a tile."""
     x, y = grid.center
     w, h = round(grid.right[0]/2), round(grid.down[1]/2)
     cx, cy = x-left, y-top
@@ -151,7 +151,7 @@ def _edge_preview(mask, grid: Grid, left: int, top: int) -> bool:
         # All four edges must remain visible, with at most one weak edge.
         weak, middle, _ = sorted((west, east, north))
         return bool(south >= .60 and middle >= .50 and weak >= .25)
-    # Shading at the bottom or a yellow ground marking near the top can
+    # Shading at the bottom or a yellow ground marking anywhere can
     # obscure the lower edge. Require strong support on the other three.
     if min(west, east, north) >= .60:
         return bool(south >= (.22 if y >= BOTTOM_SHADE_Y else .32))
@@ -183,8 +183,6 @@ def preview_center(frame, expected: Point, grid: Grid, *, blocked=False) -> Poin
         return center if abs(center[0]-x) <= .32*width and abs(center[1]-y) <= .32*height else None
     # On the second look preview_tile fits a fresh grid at the target. Never
     # infer a partial outline from a distant grid projected across the map.
-    if not at_bottom and y >= 100:
-        return None
     if abs(grid.center[0]-x) > .32*width or abs(grid.center[1]-y) > .32*height:
         return None
     if at_bottom:

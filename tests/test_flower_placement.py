@@ -791,6 +791,21 @@ def test_top_row_ground_marking_cannot_pull_preview_away_from_its_grid():
     assert preview_center(frame, expected, grid) is None
 
 
+def test_ground_marking_at_middle_height_requires_the_local_grid_and_color():
+    # The lower-left corner of a 7x8 layout sits well above the inventory shade.
+    point = (452, 525)
+    grid = Grid(point, (52., 0.), (0., 52.))
+    frame = np.zeros((720, 1280, 3), np.uint8)
+    frame[500:538, 427:478] = (32, 195, 110)
+    frame[538:551, 427:446] = (32, 195, 110)
+    assert preview_center(frame, point, CENTER_GRID) is None
+    assert preview_center(frame, point, grid) == point
+    assert preview_center(frame, point, grid, blocked=True) is None
+    assert preview_center(frame, grid.point(-1, 0), grid) is None
+    frame[538:551] = 0
+    assert preview_center(frame, point, grid) is None
+
+
 def test_partial_name_overlay_requires_local_grid_and_all_four_edges():
     # In the recorded 13x13 top-left cell, the name covers 16 px of the
     # left side except for a narrow strip near the bottom.
@@ -1010,7 +1025,11 @@ def test_actual_corner_positions_correct_accumulated_pitch_error():
 def test_failed_corner_stops_without_trying_another_area():
     run = preview_fixture()
     site = layout_points(CENTER_GRID, 10, 9)
-    run.preview_tile = Mock(side_effect=[TilePreview(site[0]), None])
+    blank = np.zeros((720, 1280, 3), np.uint8)
+    run.rt.capture.side_effect = lambda: (
+        preview_frame(site[0]) if run.rt.cursor_position() == site[0] else blank
+    )
+    run.preview_tile = Mock(wraps=run.preview_tile)
     with pytest.raises(PlacementError, match="第 1 行第 9 列.*尚未摆放"):
         run.find_site(10, 9, [])
     assert run.preview_tile.call_count == 2
@@ -1023,19 +1042,23 @@ def corner_grid_only(point):
     return cv2.warpAffine(lattice(50, 0, 1.), np.float64([[1, 0, x-640], [0, 1, y-360]]), (1280, 720))
 
 
-@pytest.mark.parametrize("index", [168, 156])
-def test_shaded_corner_can_use_two_local_grids_only_for_alignment(index):
+@pytest.mark.parametrize(("rows", "cols", "index"), [
+    (13, 13, 168), (13, 13, 156), (7, 8, 0), (7, 8, 7), (7, 8, 55), (7, 8, 48),
+])
+def test_any_corner_can_use_two_local_grids_only_for_alignment(rows, cols, index):
     run = preview_fixture()
-    points = layout_points(CENTER_GRID, 13, 13)
+    if rows == 7:
+        run.drag_top = action.drag_top_limit(1080)
+    points = layout_points(CENTER_GRID, rows, cols, run.drag_top)
     x, y = points[index]
     measured = (x+3, y+2)
     faint = corner_grid_only(measured)
     run.rt.capture.side_effect = lambda: (
         faint if run.rt.cursor_position() == (x, y) else preview_frame(run.rt.cursor_position())
     )
-    aligned = run.find_site(13, 13, [])
-    assert aligned[index] == measured and len(set(aligned)) == 169
-    assert [m.args for m in run.rt.move.call_args_list[-4:]] == [points[i] for i in corner_indices(13, 13)]
+    aligned = run.find_site(rows, cols, [])
+    assert aligned[index] == measured and len(set(aligned)) == rows * cols
+    assert [m.args for m in run.rt.move.call_args_list[-4:]] == [points[i] for i in corner_indices(rows, cols)]
     run.rt.drag_with_preview.assert_called_once()
     assert not run.placed
 
@@ -1050,7 +1073,7 @@ def test_shaded_corner_can_use_two_local_grids_only_for_alignment(index):
 
     run.rt.drag_with_preview.side_effect = drag
     with pytest.raises(PlacementError, match="无法确认红框或绿框"):
-        run.place(Target("白百合", index % 13, 12), measured)
+        run.place(Target("白百合", index % cols, index // cols), measured)
     assert decisions == [False] and run.placed == 0
 
 
@@ -1214,7 +1237,7 @@ def test_all_corners_blocked_keeps_inner_targets_and_never_retries_corners():
 
 def test_missing_space_or_failed_recall_never_starts_placement():
     run = preview_fixture()
-    run.preview_tile = Mock(return_value=None)
+    run.rt.capture.side_effect = lambda: np.zeros((720, 1280, 3), np.uint8)
     with pytest.raises(PlacementError, match="尚未摆放"):
         run.find_site(10, 10, [])
     run.rt.drag_with_preview.assert_called_once()

@@ -492,8 +492,7 @@ class FlowerPlacement:
                     continue
                 # Only calibration can use grid geometry. place() still checks
                 # the actual flower's preview before releasing the mouse.
-                covered = point[1] >= BOTTOM_SHADE_Y or over_load_meter(point)
-                center = self.measure_covered_corner(point) if covered else None
+                center = self.measure_covered_corner(point)
                 if center is None:
                     unreadable = i
                     break
