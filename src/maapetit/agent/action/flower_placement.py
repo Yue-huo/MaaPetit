@@ -12,7 +12,7 @@ from maapetit.agent.client_config import parse_custom_param
 from maapetit.agent.daily.runtime import Runtime
 from maapetit.agent.file_io import write_json
 from maapetit.agent.flower_vision import (
-    Grid, Point, Stack, camera_moved, drop_visible, grid_near, preview_center, vision_for,
+    BOTTOM_SHADE_Y, Grid, Point, Stack, camera_moved, drop_visible, grid_near, preview_center, vision_for,
 )
 from maapetit.agent.registration import agent_action
 from maapetit.agent.task_control import TaskStopped
@@ -376,7 +376,8 @@ class FlowerPlacement:
         if not can_preview(point, self.preview_grid):
             return None
         self.move(cursor, .2)
-        for attempt in range(2):
+        # Give the shaded bottom row one more frame, still holding the same flower.
+        for attempt in range(3 if point[1] >= BOTTOM_SHADE_Y else 2):
             if attempt:
                 self.rt.sleep(.15)
             frame, pointer = self.held_frame(cursor)
@@ -391,6 +392,31 @@ class FlowerPlacement:
                         self.occupied = pointer
                     return TilePreview(center, blocked)
         return None
+
+    def measure_bottom_corner(self, point: Point) -> Point | None:
+        """Measure position only. A grid must never authorize a drop."""
+        assert self.preview_grid is not None
+        cursor = drag_point(point)
+        centers: list[Point] = []
+        for _ in range(2):
+            self.rt.sleep(.10)
+            frame, pointer = self.held_frame(cursor)
+            local = self.grid(frame, point)
+            if local is None:
+                self.log(f"底角 {point} 未识别到局部粗网格。")
+                return None
+            if abs(local.pitch-self.preview_grid.pitch) > .10*self.preview_grid.pitch:
+                self.log(f"底角 {point} 的格距 {local.pitch:.1f} 与中央格距 {self.preview_grid.pitch:.1f} 不符。")
+                return None
+            if (dist(local.center, point) > .20*self.preview_grid.pitch
+                    or not reachable(local.center, pointer, self.preview_grid)):
+                self.log(f"底角 {point} 与局部格心 {local.center} 或鼠标 {pointer} 未对齐。")
+                return None
+            centers.append(local.center)
+        if dist(centers[0], centers[1]) > 2:
+            self.log(f"底角 {point} 测得的格心从 {centers[0]} 移至 {centers[1]}，未能确认位置。")
+            return None
+        return centers[-1]
 
     def confirm_cancel(self):
         # Keep LMB held during the inventory animation. R can be ignored near
@@ -438,14 +464,22 @@ class FlowerPlacement:
             if not site:
                 return False
             for i in corners:
-                preview = self.preview_tile(site[i])
-                if preview is None:
+                point = site[i]
+                preview = self.preview_tile(point)
+                if preview is not None:
+                    site[i] = preview.center
+                    if preview.blocked:
+                        blocked.add(i)
+                    continue
+                # Only calibration can use grid geometry. place() still checks
+                # the actual flower's preview before releasing the mouse.
+                center = self.measure_bottom_corner(point) if point[1] >= BOTTOM_SHADE_Y else None
+                if center is None:
                     unreadable = i
                     break
-                # A red corner still gives us the grid center for calibration.
-                site[i] = preview.center
-                if preview.blocked:
-                    blocked.add(i)
+                site[i] = center
+                row, col = divmod(i, cols)
+                self.log(f"第 {row+1} 行第 {col+1} 列已用两帧粗网格定位，放花前仍需确认绿框。")
             return False  # Always recall the preview before planting.
 
         self.rt.drag_with_preview(drag_point(source.center), inspect_corners,
@@ -455,7 +489,8 @@ class FlowerPlacement:
             raise PlacementError(f"拖花后仍没有足够空间容纳 {rows}×{cols} 阵型，请调整视角或缩小阵型。尚未摆放。")
         if unreadable is not None:
             row, col = divmod(unreadable, cols)
-            raise PlacementError(f"第 {row+1} 行第 {col+1} 列的角格无法确认红框或绿框。尚未摆放。")
+            reason = "无法通过红绿框或粗网格定位角格" if site[unreadable][1] >= BOTTOM_SHADE_Y else "无法确认角格的红框或绿框"
+            raise PlacementError(f"第 {row+1} 行第 {col+1} 列{reason}。尚未摆放。")
         aligned = align_to_corners(site, rows, cols)
         return [None if i in blocked else p for i, p in enumerate(aligned)]
 

@@ -10,6 +10,7 @@ import numpy as np
 from maapetit.paths import app_root
 
 DATA = app_root() / "resource" / "data"
+BOTTOM_SHADE_Y = 600  # Inventory gradient in the normalized 720p drag view.
 Point = tuple[int, int]
 
 
@@ -141,7 +142,7 @@ def _edge_preview(mask, grid: Grid, left: int, top: int) -> bool:
     north, south = rows[:5].max(), rows[-5:].max()
     # At the bottom a shaded lily can leave just a quarter of the lower
     # edge visible. Only accept this with strong support on all other sides.
-    if y >= 600 and min(west, east, north) >= .60:
+    if y >= BOTTOM_SHADE_Y and min(west, east, north) >= .60:
         return bool(south >= .22)
     # At the top a long item label can hide most of the left edge.
     return bool(west >= (.22 if y < 100 else .42) and min(east, north, south) >= .42)
@@ -155,7 +156,7 @@ def preview_center(frame, expected: Point, grid: Grid, *, blocked=False) -> Poin
     left, top = max(0, x-radius), max(0, y-radius)
     crop = frame[top:y+radius+1, left:x+radius+1]
     b, g, r = crop.astype(np.int16).transpose(2, 0, 1)
-    at_bottom = y >= 600
+    at_bottom = y >= BOTTOM_SHADE_Y
     if blocked:
         # The conflict overlay fills the square. A few red petals or a thin line do not.
         mask = (r >= 128) & (r-g >= 52) & (r-b >= 60)

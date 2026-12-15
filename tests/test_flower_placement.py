@@ -853,6 +853,88 @@ def test_failed_corner_stops_without_trying_another_area():
     assert not run.placed
 
 
+def corner_grid_only(point):
+    x, y = point
+    return cv2.warpAffine(lattice(50, 0, 1.), np.float64([[1, 0, x-640], [0, 1, y-360]]), (1280, 720))
+
+
+@pytest.mark.parametrize("index", [168, 156])
+def test_shaded_corner_can_use_two_local_grids_only_for_alignment(index):
+    run = preview_fixture()
+    points = layout_points(CENTER_GRID, 13, 13)
+    x, y = points[index]
+    measured = (x+3, y+2)
+    faint = corner_grid_only(measured)
+    run.rt.capture.side_effect = lambda: (
+        faint if run.rt.cursor_position() == (x, y) else preview_frame(run.rt.cursor_position())
+    )
+    aligned = run.find_site(13, 13, [])
+    assert aligned[index] == measured and len(set(aligned)) == 169
+    assert [m.args for m in run.rt.move.call_args_list[-4:]] == [points[i] for i in corner_indices(13, 13)]
+    run.rt.drag_with_preview.assert_called_once()
+    assert not run.placed
+
+    # A stable grid alone still cannot release the flower during actual placement.
+    run.rt.capture.side_effect = lambda: faint
+    run.find_stack = Mock(return_value=stack(7))
+    decisions = []
+
+    def drag(start, confirm, **kwargs):
+        decisions.append(confirm())
+        return decisions[-1]
+
+    run.rt.drag_with_preview.side_effect = drag
+    with pytest.raises(PlacementError, match="无法确认红框或绿框"):
+        run.place(Target("白百合", index % 13, 12), measured)
+    assert decisions == [False] and run.placed == 0
+
+
+@pytest.mark.parametrize("blocked", [False, True])
+def test_bottom_corner_uses_late_color_before_any_grid_fallback(blocked):
+    run = preview_fixture()
+    points = layout_points(CENTER_GRID, 13, 13)
+    br = points[-1]
+    faint = corner_grid_only(br)
+    late = blocked_frame(br) if blocked else preview_frame(br)
+    run.rt.capture.side_effect = [
+        preview_frame(points[0]), preview_frame(points[12]), faint, faint, late, preview_frame(points[156]),
+    ]
+    run.measure_bottom_corner = Mock()
+    aligned = run.find_site(13, 13, [])
+    assert aligned[-1] == (None if blocked else br)
+    run.measure_bottom_corner.assert_not_called()
+    run.rt.drag_with_preview.assert_called_once()
+
+
+@pytest.mark.parametrize("second", [
+    None,  # Missing grid.
+    Grid((803, 652), (50., 0.), (0., 50.)),  # Adjacent column.
+    Grid((857, 652), (50., 0.), (0., 50.)),  # Unstable center.
+    Grid((853, 652), (62., 0.), (0., 62.)),  # Wrong pitch.
+])
+def test_grid_fallback_rejects_unconfirmed_bottom_right(second):
+    run = preview_fixture()
+    points = layout_points(CENTER_GRID, 13, 13)
+    x, y = points[-1]
+    local = Grid((x, y), (50., 0.), (0., 50.))
+    run.preview_tile = Mock(side_effect=[TilePreview(points[0]), TilePreview(points[12]), None])
+    run.held_frame = Mock(return_value=(None, (x, y)))
+    run.grid = Mock(side_effect=[local, second])
+    with pytest.raises(PlacementError, match="第 13 行第 13 列.*尚未摆放"):
+        run.find_site(13, 13, [])
+    assert run.held_frame.call_count == 2 and not run.placed
+    run.rt.drag_with_preview.assert_called_once()
+
+
+def test_bottom_corner_out_of_reach_does_not_move_closer_to_scroll_zone():
+    run = preview_fixture()
+    run.preview_grid = CENTER_GRID
+    run.grid = Mock(return_value=Grid((875, 692), (50., 0.), (0., 50.)))
+    run.rt.cursor_position.side_effect = lambda: (875, 670)
+    assert run.measure_bottom_corner((875, 685)) is None
+    run.rt.move.assert_not_called()
+
+
 def test_unreadable_interior_tile_still_stops_the_layout(monkeypatch):
     run = preview_fixture()
     monkeypatch.setattr(action, "sys", SimpleNamespace(platform="win32"))
