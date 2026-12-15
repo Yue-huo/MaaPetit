@@ -92,9 +92,20 @@ SCREEN_CENTER = (640, 360)  # The inventory and toolbar disappear while dragging
 MAP_CENTER = (640, 256)  # Between the construction toolbar and inventory, in 1280×720.
 
 
+def over_load_meter(point: Point) -> bool:
+    x, y = point
+    return 900 <= x <= 1025 and y < 70
+
+
 def drag_point(point: Point) -> Point:
     """Keep a held flower away from the camera scroll zones in 1280×720."""
     x, y = point
+    # A full-width layout may just clip the left end of the load label.
+    # reachable() still requires the pointer to stay inside the same tile.
+    if over_load_meter(point):
+        x = 895
+    elif y < 70 and 245 <= x < 248:
+        x = 248  # Leave room for cursor rounding next to the name.
     return max(60, min(1220, x)), max(50, min(670, y))
 
 
@@ -103,12 +114,21 @@ def reachable(center: Point, pointer: Point, grid: Grid) -> bool:
     x, y = pointer
     name = x < 245 and y < 70
     shortcuts = x < 120 and y < 130
-    load_meter = 900 <= x <= 1025 and y < 70
-    if name or shortcuts or load_meter:
+    if name or shortcuts or over_load_meter(pointer):
         return False
     # Leave room for cursor rounding and slight perspective at the map edges.
     return (abs(center[0]-pointer[0]) <= .38*grid.right[0]
             and abs(center[1]-pointer[1]) <= .38*grid.down[1])
+
+
+def can_preview(point: Point, grid: Grid) -> bool:
+    cursor = drag_point(point)
+    # Pitch measured in the middle overestimates the distance to the top row.
+    # Allow an inward probe there, then apply the normal tolerance to the observed box.
+    x, y = point
+    if y < 50 and 50-y <= .44*grid.down[1]:
+        return reachable((x, 50), cursor, grid)
+    return reachable(point, cursor, grid)
 
 
 def clear_of_controls(point: Point, pitch: float) -> bool:
@@ -126,7 +146,7 @@ def layout_points(grid: Grid, rows: int, cols: int) -> list[Point]:
     for row in range(-radius, radius + 1):
         for col in range(-radius, radius + 1):
             x, y = grid.point(col, row)
-            if not reachable((x, y), drag_point((x, y)), grid):
+            if not can_preview((x, y), grid):
                 continue
             if margin <= y < 720-margin:
                 visible[col, row] = (x, y)
@@ -138,13 +158,18 @@ def layout_points(grid: Grid, rows: int, cols: int) -> list[Point]:
 
     if rows * cols > len(visible):
         return []
+    fallback = []
     for left, top in sorted(visible, key=distance_to_center):
         if (left + cols - 1, top + rows - 1) not in visible:
             continue
         keys = [(left + c, top + r) for r in range(rows) for c in range(cols)]
         if all(k in visible for k in keys):
-            return [visible[k] for k in keys]
-    return []
+            points = [visible[k] for k in keys]
+            if not any(over_load_meter(p) for p in points):
+                return points
+            if not fallback:
+                fallback = points
+    return fallback
 
 
 def corner_indices(rows: int, cols: int) -> list[int]:
@@ -296,16 +321,25 @@ class FlowerPlacement:
         if self.map_frame is not None and camera_moved(self.map_frame, frame):
             raise PlacementError("检测到镜头移动，原格位已失效。请重新定位后再摆放。")
 
+    def held_frame(self, cursor: Point):
+        frame = self.capture()
+        pointer = self.rt.cursor_position()
+        if not pointer or dist(pointer, cursor) > 5:
+            raise PlacementError("鼠标偏离预览格，请保持游戏在前台。")
+        if self.vision.flowers_open(frame):
+            raise PlacementError("拖动预览已中断，请检查花卉栏。")
+        self.check_camera(frame)
+        return frame, pointer
+
     def locate_grid(self) -> Grid:
         # A junction or a tall plant can obscure the first view of the grid.
         for point in (SCREEN_CENTER, MAP_CENTER, (662, 278), (586, 308)):
             self.move(point, .3)
-            frame = self.capture()
-            self.check_bar(frame)
+            frame, _ = self.held_frame(point)
             grid = self.grid(frame, point)
             if grid:
                 return grid
-        raise PlacementError("未识别到俯视粗网格，请检查镜头和物品栏。")
+        raise PlacementError("拖花时未识别到俯视粗网格，请检查镜头和物品栏。")
 
     def lift(self, source: Stack):
         # Start vertically even if the destination is on the inventory row.
@@ -316,24 +350,33 @@ class FlowerPlacement:
     def preview_tile(self, point: Point) -> TilePreview | None:
         assert self.preview_grid is not None
         cursor = drag_point(point)
-        if not reachable(point, cursor, self.preview_grid):
+        if not can_preview(point, self.preview_grid):
             return None
         self.move(cursor, .2)
         for attempt in range(2):
             if attempt:
                 self.rt.sleep(.15)
-            frame = self.capture()
-            pointer = self.rt.cursor_position()
-            if not pointer or dist(pointer, cursor) > 5:
-                raise PlacementError("鼠标偏离预览格，请保持游戏在前台。")
-            if self.vision.flowers_open(frame):
-                raise PlacementError("拖动预览已中断，请检查花卉栏。")
-            self.check_camera(frame)
+            frame, pointer = self.held_frame(cursor)
+            grid = self.preview_grid
+            if attempt:
+                # A partly covered corner can have a different local pitch.
+                grid = self.grid(frame, point) or grid
             for blocked in (True, False):
-                center = preview_center(frame, point, self.preview_grid, blocked=blocked)
+                center = preview_center(frame, point, grid, blocked=blocked)
                 if center and reachable(center, pointer, self.preview_grid):
                     return TilePreview(center, blocked)
         return None
+
+    def confirm_cancel(self):
+        # The inventory fades back in while LMB is still down. A missed R must
+        # be handled before mouse-up, which would otherwise place the preview.
+        for attempt in range(2):
+            if attempt:
+                self.rt.hold_key("stow_tool", .12)
+            self.rt.sleep(.30 if not attempt else .55)
+            if self.vision.flowers_open(self.capture()):
+                return
+        raise PlacementError("未确认拖花预览已取消，花株可能已落位，请核对地图和库存。")
 
     def check_recall(self, source: Stack):
         frame = self.park(clear_grid=True)
@@ -344,18 +387,12 @@ class FlowerPlacement:
             raise PlacementError("未确认预览花卉已收回，请核对仓库和地图。")
 
     def find_site(self, rows, cols, obstacles) -> list[Point | None]:
-        self.log(f"正在画面中央附近定位 {rows}×{cols} 阵型，摆放前只检查四角。请松开鼠标。")
+        self.log(f"正在拖花定位 {rows}×{cols} 阵型，摆放前只检查四角。请松开鼠标。")
         base = self.park(clear_grid=True)
         self.check_bar(base)
         self.map_frame = base
-        self.preview_grid = self.locate_grid()
-        site = layout_points(self.preview_grid, rows, cols)
-        if not site:
-            raise PlacementError(f"当前画面放不下 {rows}×{cols} 阵型，请调整视角或缩小阵型。尚未摆放。")
         corners = [i for i in corner_indices(rows, cols) if not obstacles or not obstacles[i]]
-        if not corners:
-            return [*site]
-
+        site: list[Point] = []
         stacks = [s for s in self.vision.stacks(base) if s.count]
         if not stacks:
             raise PlacementError("没有可用于检查四角的花卉卡片。")
@@ -366,6 +403,10 @@ class FlowerPlacement:
         def inspect_corners():
             nonlocal unreadable
             self.lift(source)
+            self.preview_grid = self.locate_grid()
+            site.extend(layout_points(self.preview_grid, rows, cols))
+            if not site:
+                return False
             for i in corners:
                 preview = self.preview_tile(site[i])
                 if preview is None:
@@ -377,8 +418,11 @@ class FlowerPlacement:
                     blocked.add(i)
             return False  # Always recall the preview before planting.
 
-        self.rt.drag_with_preview(drag_point(source.center), inspect_corners, cancel_key="stow_tool")
+        self.rt.drag_with_preview(drag_point(source.center), inspect_corners,
+                                  cancel_key="stow_tool", confirm_cancel=self.confirm_cancel)
         self.check_recall(source)
+        if not site:
+            raise PlacementError(f"拖花后仍没有足够空间容纳 {rows}×{cols} 阵型，请调整视角或缩小阵型。尚未摆放。")
         if unreadable is not None:
             row, col = divmod(unreadable, cols)
             raise PlacementError(f"第 {row+1} 行第 {col+1} 列的角格无法确认红框或绿框。尚未摆放。")
@@ -459,8 +503,10 @@ class FlowerPlacement:
             preview = self.preview_tile(pos)
             return preview is not None and not preview.blocked
 
-        dropped = self.rt.drag_with_preview(drag_point(source.center), confirm, cancel_key="stow_tool")
+        dropped = self.rt.drag_with_preview(drag_point(source.center), confirm,
+                                            cancel_key="stow_tool", confirm_cancel=self.confirm_cancel)
         if preview is None:
+            self.check_recall(source)
             raise PlacementError(f"{target.label}无法确认红框或绿框，已取消拖动{target.name}。")
         if preview.blocked:
             self.check_recall(source)

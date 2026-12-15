@@ -125,7 +125,8 @@ def preview_center(frame, expected: Point, grid: Grid, *, blocked=False) -> Poin
             return None
     else:
         # The bottom is shaded and the outline can blend with yellow ground markings.
-        mask = (g >= 128) & (10*b <= 3*g) & (r <= g) & (5*r >= 2*g)
+        # The inventory gradient remains at the bottom even with the bar hidden.
+        mask = (g >= (104 if y >= 600 else 128)) & (10*b <= 3*g) & (r <= g) & (5*r >= 2*g)
     # Require both pairs of opposing edges to span a full coarse square.
     center = []
     for axis, length, span, origin in ((0, width, height, left), (1, height, width, top)):

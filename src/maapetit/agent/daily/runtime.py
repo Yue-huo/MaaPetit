@@ -329,6 +329,7 @@ class Runtime:
 
     def drag_with_preview(
         self, start: tuple[int, int], preview: Callable[[], bool], *, cancel_key: str,
+        confirm_cancel: Callable[[], None] | None = None,
     ) -> bool:
         """Keep LMB down during inspection. Only an explicit True commits the drop."""
         code = self.game_keys.get(cancel_key).code
@@ -351,7 +352,9 @@ class Runtime:
                     cancelled = self.controller.post_click_key(code).wait().succeeded
                     if not self.stopped:
                         self.sleep(.25)
-                        if not cancelled:
+                        if confirm_cancel is not None:
+                            confirm_cancel()
+                        elif not cancelled:
                             raise RuntimeError("无法取消拖动预览，请检查游戏。")
             finally:
                 adapter.release_mouse(0)

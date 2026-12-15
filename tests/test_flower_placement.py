@@ -384,7 +384,7 @@ def drop_fixture():
     run = FlowerPlacement(Mock(stopped=False))
     run.preview_grid = Grid((500, 140), (52., 0.), (0., 52.))
     run.preview_tile = Mock(side_effect=TilePreview)
-    run.rt.drag_with_preview.side_effect = lambda start, check, *, cancel_key: check()
+    run.rt.drag_with_preview.side_effect = lambda start, check, **kwargs: check()
     return run
 
 
@@ -453,9 +453,8 @@ def test_conflict_or_unverified_drop_does_not_retry(visible, count, details):
 
 
 def test_locate_grid_moves_mouse_automatically_and_stops_if_no_grid():
-    rt = Mock(stopped=False)
-    run = FlowerPlacement(rt)
-    run.check_bar = Mock()
+    run = preview_fixture(mock_grid=False)
+    rt = run.rt
     run.grid = Mock(return_value=None)
     with pytest.raises(PlacementError, match="粗网格"):
         run.locate_grid()
@@ -467,9 +466,8 @@ CENTER_GRID = Grid((655, 353), (50.14, .16), (-.41, 49.65))
 
 
 def test_grid_detection_starts_at_screen_center_and_can_use_a_nearby_grid():
-    rt = Mock(stopped=False)
-    run = FlowerPlacement(rt)
-    run.check_bar = Mock()
+    run = preview_fixture(mock_grid=False)
+    rt = run.rt
     run.grid = Mock(side_effect=[None, CENTER_GRID])
     assert run.locate_grid() == CENTER_GRID
     assert [call.args for call in rt.move.call_args_list] == [(640, 360), MAP_CENTER]
@@ -484,7 +482,7 @@ def test_layout_position_is_independent_of_where_the_grid_was_read(rows, cols):
 
 def test_large_layout_stops_when_no_position_clears_both_remaining_controls():
     # In this view every 13x13 layout intersects either the item name or the load meter.
-    grid = Grid((640, 360), (53., 0.), (0., 53.))
+    grid = Grid((658, 360), (53., 0.), (0., 53.))
     assert len(layout_points(grid, 10, 9)) == 90
     assert not layout_points(grid, 13, 13)
 
@@ -534,7 +532,7 @@ def test_only_a_full_red_tile_is_classified_as_blocked(height):
         assert preview_center(frame, point, grid, blocked=True) is None
 
 
-def preview_fixture():
+def preview_fixture(*, mock_grid=True):
     rt = Mock(stopped=False)
     run = FlowerPlacement(rt)
     run.vision = Mock(sx=1., sy=1.)
@@ -542,11 +540,61 @@ def preview_fixture():
     run.vision.flowers_open.return_value = False
     run.park = Mock(return_value=drop_frames()[0])
     run.check_bar = Mock()
-    run.locate_grid = Mock(return_value=CENTER_GRID)
+    if mock_grid:
+        run.locate_grid = Mock(return_value=CENTER_GRID)
     rt.cursor_position.side_effect = lambda: rt.move.call_args.args
     rt.capture.side_effect = lambda: preview_frame(rt.cursor_position())
-    rt.drag_with_preview.side_effect = lambda start, check, *, cancel_key: check()
+    rt.drag_with_preview.side_effect = lambda start, check, **kwargs: check()
     return run
+
+
+def test_drag_precedes_grid_read_and_only_the_four_corners_are_probed():
+    run = preview_fixture(mock_grid=False)
+    held = False
+
+    def drag(start, check, *, cancel_key, confirm_cancel):
+        nonlocal held
+        held = True
+        assert check() is False
+        held = False
+        return False
+
+    def grid(frame, cursor):
+        assert held and cursor == SCREEN_CENTER
+        return Grid((649, 361), (52.529, -.007), (.026, 52.515))
+
+    run.grid = Mock(side_effect=grid)
+    run.rt.drag_with_preview.side_effect = drag
+    run.preview_tile = Mock(side_effect=TilePreview)
+    site = run.find_site(13, 13, [])
+    assert len(set(site)) == 169
+    assert [c.args[0] for c in run.preview_tile.call_args_list] == [
+        (281, 46), (911, 46), (912, 676), (281, 676),
+    ]
+    assert drag_point(site[12]) == (895, 50)
+    assert all(action.can_preview(p, run.preview_grid) for p in site)
+    run.rt.drag_with_preview.assert_called_once()
+
+
+def test_grid_is_not_read_with_inventory_still_visible():
+    run = preview_fixture(mock_grid=False)
+    run.vision.flowers_open.return_value = True
+    run.grid = Mock()
+    with pytest.raises(PlacementError, match="拖动预览已中断"):
+        run.find_site(13, 13, [])
+    run.grid.assert_not_called()
+
+
+def test_top_edge_is_probed_inward_but_must_confirm_the_same_tile():
+    run = preview_fixture()
+    run.preview_grid = Grid((614, 342), (52.664, -.065), (.059, 52.423))
+    site = layout_points(run.preview_grid, 13, 13)
+    assert site[0] == (245, 28) and site[12] == (877, 27)
+    run.rt.capture.side_effect = lambda: preview_frame((874, 31))
+    assert run.preview_tile(site[12]) == TilePreview((874, 31))
+    run.rt.move.assert_called_once_with(877, 50)
+    run.rt.capture.side_effect = lambda: preview_frame((874, 83))
+    assert run.preview_tile(site[12]) is None
 
 
 def test_full_layout_fits_below_name_and_right_of_shortcuts():
@@ -595,7 +643,9 @@ def test_only_four_corners_are_previewed_in_one_drag(rows, cols, start, end):
         start, site[cols-1], end, site[-cols],
     ]
     run.rt.drag_with_preview.assert_called_once()
-    assert run.rt.drag_with_preview.call_args.kwargs == {"cancel_key": "stow_tool"}
+    assert run.rt.drag_with_preview.call_args.kwargs == {
+        "cancel_key": "stow_tool", "confirm_cancel": run.confirm_cancel,
+    }
     assert run.vision.stacks.call_count == 2
     assert run.placed == 0
     run.rt.swipe.assert_not_called()
@@ -660,12 +710,12 @@ def test_unreadable_interior_tile_still_stops_the_layout(monkeypatch):
     after = before.copy()
     after[303:317, 583:597] = (45, 160, 112)
     run.rt.capture.side_effect = [before, after]
-    run.park.side_effect = [before, before, before, after, after]
-    run.vision.stacks.side_effect = [[stack(7)], [stack(7)], [stack(6)]]
+    run.park.side_effect = [before, before, before, after, after, after]
+    run.vision.stacks.side_effect = [[stack(7)], [stack(7)], [stack(6)], [stack(6)]]
     run.preview_tile = Mock(side_effect=lambda p: None if p == site[4] else TilePreview(p))
     commits = []
 
-    def drag(start, confirm, *, cancel_key):
+    def drag(start, confirm, *, cancel_key, confirm_cancel):
         assert cancel_key == "stow_tool"
         commits.append(confirm())
         return commits[-1]
@@ -705,7 +755,7 @@ def test_blocked_corner_and_consecutive_obstacles_skip_only_those_targets(monkey
         run.rt.capture.side_effect = lambda: frame
         return FlowerPlacement.preview_tile(run, point)
 
-    def drag(start, confirm, *, cancel_key):
+    def drag(start, confirm, *, cancel_key, confirm_cancel):
         nonlocal count
         assert cancel_key == "stow_tool"
         commit = confirm()
@@ -764,9 +814,12 @@ def test_missing_space_or_failed_recall_never_starts_placement():
     run.rt.drag_with_preview.assert_called_once()
     run.rt.swipe.assert_not_called()
     run = preview_fixture()
-    with pytest.raises(PlacementError, match="尚未摆放"):
+    run.preview_tile = Mock()
+    with pytest.raises(PlacementError, match="拖花后.*尚未摆放"):
         run.find_site(16, 13, [])
-    run.rt.drag_with_preview.assert_not_called()
+    run.rt.drag_with_preview.assert_called_once()
+    run.preview_tile.assert_not_called()
+    assert run.vision.stacks.call_count == 2
     run.vision.stacks.side_effect = [[stack(7)], [stack(6)]]
     run.preview_tile = Mock(side_effect=TilePreview)
     with pytest.raises(PlacementError, match="收回"):
@@ -788,10 +841,37 @@ def test_covered_tile_needs_both_live_preview_and_count_decrease(green, count, o
         run.place(target, pos)
         assert run.placed == 1
     else:
-        with pytest.raises(PlacementError, match="未重试|已取消"):
+        with pytest.raises(PlacementError, match="未重试" if green else "未确认预览花卉已收回"):
             run.place(target, pos)
         assert run.placed == 0
     run.rt.drag_with_preview.assert_called_once()
+
+
+@pytest.mark.parametrize("states", [[True], [False, True], [False, False]])
+def test_confirm_recall_before_releasing_left_button(states):
+    run = preview_fixture()
+    rt = run.rt
+    rt.cursor_position.side_effect = None
+    rt.cursor_position.return_value = (630, 650)
+    rt.game_keys.get.return_value.code = 82
+    events = []
+    rt.controller.post_click_key.side_effect = lambda key: events.append(key) or Mock()
+    rt._foreground_input.return_value.release_mouse.side_effect = lambda _: events.append("up")
+    rt.hold_key.side_effect = lambda key, seconds: events.append(key)
+    frames = iter(states)
+    run.vision.flowers_open.side_effect = lambda _: events.append("check") or next(frames)
+
+    def recall():
+        return Runtime.drag_with_preview(rt, (630, 650), lambda: False,
+                                         cancel_key="stow_tool", confirm_cancel=run.confirm_cancel)
+
+    if states[-1]:
+        assert not recall()
+    else:
+        with pytest.raises(PlacementError, match="可能已落位"):
+            recall()
+    retry = ["stow_tool", "check"] if len(states) > 1 else []
+    assert events == [82, "check", *retry, "up"]
 
 
 @pytest.mark.parametrize("result", ["drop", "recall", "stop"])
@@ -864,7 +944,7 @@ def test_small_layout_drag_stays_inside_both_card_and_target():
     assert run.placed == 1
 
 
-@pytest.mark.parametrize("color", [(16, 150, 82), (41, 221, 190), (31, 192, 110)])
+@pytest.mark.parametrize("color", [(16, 150, 82), (41, 221, 190), (31, 192, 110), (19, 108, 49)])
 def test_green_preview_on_shaded_and_yellow_ground(color):
     point = (509, 645)
     frame = preview_frame(point, color=color)
