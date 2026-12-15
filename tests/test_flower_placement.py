@@ -7,12 +7,12 @@ import pytest
 
 from maapetit.agent.action import flower_placement as action
 from maapetit.agent.action.flower_placement import (
-    MAP_CENTER, FlowerPlacement, PlacementError, Target, candidate_sites, drag_point, inventory_counts,
-    parse_targets,
+    MAP_CENTER, FlowerPlacement, PlacementError, Target, align_to_corners, corner_indices, drag_point,
+    inventory_counts, layout_points, parse_targets,
 )
 from maapetit.agent.daily.runtime import Runtime
 from maapetit.agent.flower_vision import (
-    FlowerVision, Grid, Stack, camera_moved, drop_visible, grid_near, hover_state, preview_center,
+    FlowerVision, Grid, Stack, camera_moved, drop_visible, grid_near, preview_center,
 )
 from maapetit.agent.task_control import TaskStopped
 
@@ -145,18 +145,6 @@ def test_coarse_grid_rejects_half_steps_and_tracks_rotation(step, rotation, sy):
 def test_missing_or_oblique_grid_not_accepted():
     assert grid_near(np.zeros((720, 1280, 3), np.uint8), (640, 360)) is None
     assert grid_near(lattice(76, 0, .65), (640, 360)) is None
-
-
-def test_hover_distinguishes_full_highlight_from_thin_cross_and_stale_image():
-    grid = Grid((80, 80), (52., 0.), (0., 52.))
-    base = np.zeros((160, 160, 3), np.uint8)
-    hover = base.copy()
-    assert hover_state(base, hover, grid) == "unknown"
-    hover[79:81, :] = 35
-    hover[:, 79:81] = 35
-    assert hover_state(base, hover, grid) == "empty"
-    hover[55:106, 55:106] = 110
-    assert hover_state(base, hover, grid) == "occupied"
 
 
 def test_only_scan_skips_site_search_and_camera_and_writes_one_snapshot(monkeypatch):
@@ -377,18 +365,6 @@ def test_failed_or_stopped_scan_never_writes(monkeypatch):
     save.assert_not_called()
 
 
-def test_occupied_or_uncertain_cell_is_never_dragged():
-    run = FlowerPlacement(Mock(stopped=False))
-    run.park = Mock(return_value=drop_frames()[0])
-    run.probe = Mock(side_effect=[((50, 110), "occupied"), ((102, 110), "unknown")])
-    run.find_stack = Mock()
-    for col in range(2):
-        run.place(Target("白百合", col, 0), (50+col*52, 110))
-    assert run.skipped == 2
-    run.rt.swipe.assert_not_called()
-    run.find_stack.assert_not_called()
-
-
 def drop_frames():
     before = np.full((720, 1280, 3), (100, 110, 20), np.uint8)
     after = before.copy()
@@ -404,42 +380,47 @@ def test_drop_confirmation_rejects_thin_grid_lines_and_adjacent_flowers():
     assert not drop_visible(before, after, (552, 140))
 
 
-def test_successful_drop_checks_correct_stack_without_hovering_back_on_flower():
+def drop_fixture():
     run = FlowerPlacement(Mock(stopped=False))
+    run.preview_grid = Grid((500, 140), (52., 0.), (0., 52.))
+    run.preview_tile = Mock(side_effect=lambda p: p)
+    run.rt.drag_with_preview.side_effect = lambda start, check, *, cancel_key: check()
+    return run
+
+
+def test_successful_drop_checks_correct_stack_without_hovering_back_on_flower():
+    run = drop_fixture()
     run.park = Mock(side_effect=drop_frames())
     run.check_bar = Mock()
-    run.probe = Mock(return_value=((500, 140), "empty"))
     run.find_stack = Mock(return_value=stack(32, name="黄百合"))
     run.vision = Mock()
     run.vision.stacks.return_value = [stack(6, False, "黄百合"), stack(31, name="黄百合")]
     run.place(Target("黄百合", 1, 0), (500, 140))
-    run.probe.assert_called_once()
-    run.rt.swipe.assert_called_once()
+    run.preview_tile.assert_called_once_with((500, 140))
+    run.rt.drag_with_preview.assert_called_once()
     assert run.placed == 1
 
 
 def test_temporary_unreadable_count_only_rechecks_screenshot():
-    run = FlowerPlacement(Mock(stopped=False))
+    run = drop_fixture()
     before, after = drop_frames()
     run.park = Mock(side_effect=[before, after])
     run.rt.capture.return_value = after
     run.check_bar = Mock()
-    run.probe = Mock(return_value=((500, 140), "empty"))
     run.find_stack = Mock(return_value=stack(32))
     run.vision = Mock()
     run.vision.stacks.side_effect = [[stack(None)], [stack(31)]]
     run.place(Target("白百合", 1, 0), (500, 140))
     assert run.placed == 1
-    run.probe.assert_called_once()
-    run.rt.swipe.assert_called_once()
+    run.preview_tile.assert_called_once_with((500, 140))
+    run.rt.drag_with_preview.assert_called_once()
 
 
 def test_stop_if_stock_changes_after_the_initial_check():
-    run = FlowerPlacement(Mock(stopped=False))
+    run = drop_fixture()
     before, after = drop_frames()
     run.park = Mock(side_effect=[before, after, after])
     run.check_bar = Mock()
-    run.probe = Mock(side_effect=[((500, 140), "empty"), ((552, 140), "empty")])
     run.pages = Mock(return_value=["page"])
     run.vision = Mock()
     run.vision.stacks.side_effect = [[stack(1)], [], []]
@@ -447,8 +428,8 @@ def test_stop_if_stock_changes_after_the_initial_check():
     with pytest.raises(PlacementError, match="第 1 行第 2 列.*白百合"):
         run.place(Target("白百合", 1, 0), (552, 140))
     assert run.placed == 1
-    assert run.rt.swipe.call_count == 1
-    assert run.rt.swipe.call_args.args == (69, 650, 500, 140)
+    run.rt.drag_with_preview.assert_called_once()
+    assert run.rt.drag_with_preview.call_args.args[0] == (69, 650)
 
 
 @pytest.mark.parametrize(("visible", "count", "details"), [
@@ -457,68 +438,18 @@ def test_stop_if_stock_changes_after_the_initial_check():
     (False, 1, "未见目标格变化，花苞库存 2 → 1"),
 ])
 def test_conflict_or_unverified_drop_does_not_retry(visible, count, details):
-    run = FlowerPlacement(Mock(stopped=False))
+    run = drop_fixture()
     before, after = drop_frames()
     run.park = Mock(side_effect=[before, after if visible else before])
     run.rt.capture.return_value = after if visible else before
     run.check_bar = Mock()
-    run.probe = Mock(return_value=((500, 140), "empty"))
     run.find_stack = Mock(return_value=stack(2))
     run.vision = Mock()
     run.vision.stacks.return_value = [stack(count)]
     with pytest.raises(PlacementError, match=details + "。未重试"):
         run.place(Target("白百合", 2, 1), (500, 140))
-    run.rt.swipe.assert_called_once()
-    run.probe.assert_called_once()
-
-
-def search_fixture(occupied=(), uncertain=()):
-    run = FlowerPlacement(Mock(stopped=False))
-    run.park = Mock()
-    run.locate_grid = Mock(return_value=Grid(MAP_CENTER, (52., 0.), (0., 52.)))
-    checked = set()
-
-    def probe(base, point, *, searching):
-        assert searching and point not in checked
-        checked.add(point)
-        return point, "occupied" if point in occupied else "unknown" if point in uncertain else "empty"
-
-    run.probe = Mock(side_effect=probe)
-    return run, checked
-
-
-def test_automatic_search_selects_nearest_clear_layout_without_user_hover():
-    run, checked = search_fixture()
-    site = run.find_site(3, 3, [])
-    assert site[4] == MAP_CENTER
-    assert len(checked) == 9
-    run.rt.swipe.assert_not_called()
-    run.rt.click.assert_not_called()
-    run.rt.cursor_position.assert_not_called()
-
-
-def test_automatic_search_checks_seed_spaces_and_reuses_overlapping_probes():
-    run, checked = search_fixture(occupied=[MAP_CENTER], uncertain=[(640, 152)])
-    site = run.find_site(3, 3, [])
-    assert MAP_CENTER not in site and (640, 152) not in site
-    assert set(site).issubset(checked)
-    assert MAP_CENTER in checked
-    run.rt.swipe.assert_not_called()
-
-
-def test_marked_obstacle_does_not_require_a_clear_square():
-    run, checked = search_fixture(occupied=[MAP_CENTER])
-    site = run.find_site(3, 3, [False]*4 + [True] + [False]*4)
-    assert site[4] == MAP_CENTER
-    assert len(checked) == 8 and MAP_CENTER not in checked
-
-
-def test_no_room_stops_before_inventory_drag():
-    run, _ = search_fixture(occupied=[MAP_CENTER])
-    with pytest.raises(PlacementError, match="尚未摆放"):
-        run.find_site(9, 9, [])
-    run.rt.swipe.assert_not_called()
-    run.rt.drag_with_preview.assert_not_called()
+    run.rt.drag_with_preview.assert_called_once()
+    run.preview_tile.assert_called_once_with((500, 140))
 
 
 def test_locate_grid_moves_mouse_automatically_and_stops_if_no_grid():
@@ -530,14 +461,6 @@ def test_locate_grid_moves_mouse_automatically_and_stops_if_no_grid():
         run.locate_grid()
     assert rt.move.call_args_list[0].args == MAP_CENTER
     rt.swipe.assert_not_called()
-
-
-def test_nine_rows_fit_between_the_construction_controls_at_level_ten():
-    grid = Grid((635, 242), (52.4, .3), (-.4, 52.))
-    sites = list(candidate_sites(grid, 9, 9))
-    assert len(sites) == 1
-    assert sites[0][0] == (427, 33)
-    assert sites[0][-1] == (843, 451)
 
 
 POND_GRID = Grid((406, 54), (50.14, .16), (-.41, 49.65))
@@ -585,50 +508,104 @@ def preview_fixture():
     (10, 9, POND_GRID.center, (803, 502)),
     (13, 13, (256, 54), (852, 651)),  # Shift left of the persistent load indicator.
 ])
-def test_pond_search_includes_tiles_under_inventory_and_cancels_before_placing(rows, cols, start, end):
+def test_only_four_corners_are_previewed_in_one_drag(rows, cols, start, end):
     run = preview_fixture()
     run.preview_tile = Mock(wraps=run.preview_tile)
     site = run.find_site(rows, cols, [])
     run.locate_grid.assert_called_once_with((405, 54))
     assert site[0] == start and site[-1] == end
-    assert len(set(site)) == run.preview_tile.call_count == rows*cols
-    assert run.rt.drag_with_preview.call_count == 1
+    assert len(set(site)) == rows*cols
+    assert [c.args[0] for c in run.preview_tile.call_args_list] == [
+        start, site[cols-1], end, site[-cols],
+    ]
+    run.rt.drag_with_preview.assert_called_once()
     assert run.rt.drag_with_preview.call_args.kwargs == {"cancel_key": "stow_tool"}
     assert run.vision.stacks.call_count == 2
     assert run.placed == 0
     run.rt.swipe.assert_not_called()
 
 
-def test_preview_search_skips_conflict_and_reuses_checks_without_pond():
+@pytest.mark.parametrize(("rows", "cols", "corners"), [
+    (9, 9, [0, 8, 80, 72]), (3, 4, [0, 3, 11, 8]), (1, 4, [0, 3]),
+    (4, 1, [0, 3]), (1, 1, [0]), (10, 9, [0, 8, 89, 81]),
+])
+def test_only_distinct_corners_even_on_small_boards_without_pond(rows, cols, corners):
     run = preview_fixture()
     run.vision.button.return_value = None
-    conflict = next(candidate_sites(POND_GRID, 10, 9, preview=True))[0]
-    run.preview_tile = Mock(side_effect=lambda p: None if p == conflict else p)
-    site = run.find_site(10, 9, [])
-    run.locate_grid.assert_called_once_with(None)
-    assert conflict not in site
-    assert [call.args[0] for call in run.preview_tile.call_args_list].count(conflict) == 1
-
-
-def test_dim_hover_switches_to_preview_without_reusing_an_occupied_tile():
-    run = preview_fixture()
-    grid = Grid((660, 236), (50.42, -.37), (.45, 50.19))
-    run.locate_grid.return_value = grid
-    occupied = grid.point(4, 0)
-    dim = grid.point(-4, 4)
-
-    def hover(_base, point, *, searching):
-        return point, "occupied" if point == occupied else "unknown" if point == dim else "empty"
-
-    # Exclude an occupied square even if the preview would report it as green.
-    run.probe = Mock(side_effect=hover)
     run.preview_tile = Mock(side_effect=lambda p: p)
-    site = run.find_site(9, 9, [])
-    assert len(site) == 81 and dim in site
+    site = run.find_site(rows, cols, [])
+    run.locate_grid.assert_called_once_with(None)
+    assert corner_indices(rows, cols) == corners
+    assert [c.args[0] for c in run.preview_tile.call_args_list] == [site[i] for i in corners]
+
+
+def test_user_marked_obstacle_is_never_probed_or_planted():
+    run = preview_fixture()
+    run.preview_tile = Mock(side_effect=lambda p: p)
+    obstacles = [True, False, False, False, True, False, False, False, False]
+    site = run.find_site(3, 3, obstacles)
+    assert [c.args[0] for c in run.preview_tile.call_args_list] == [site[2], site[8], site[6]]
+    params = dict(rows=3, cols=3, obstacles=obstacles, cells=["白百合"]*9)
+    targets = parse_targets(params, ["白百合"])
+    assert len(targets) == 7 and all(not obstacles[t.row*3+t.col] for t in targets)
+
+
+def test_actual_corner_positions_correct_accumulated_pitch_error():
+    points = [(0, 0)]*9
+    points[0], points[2], points[8], points[6] = (400, 38), (500, 36), (504, 140), (400, 142)
+    calibrated = align_to_corners(points, 3, 3)
+    assert calibrated[4] == (451, 89)
+    assert [calibrated[i] for i in (0, 2, 8, 6)] == [points[i] for i in (0, 2, 8, 6)]
+
+
+def test_failed_corner_stops_without_trying_another_area():
+    run = preview_fixture()
+    site = layout_points(POND_GRID, 10, 9, (405, 54))
+    run.preview_tile = Mock(side_effect=[site[0], None])
+    with pytest.raises(PlacementError, match="第 1 行第 9 列.*尚未摆放"):
+        run.find_site(10, 9, [])
+    assert run.preview_tile.call_count == 2
     run.rt.drag_with_preview.assert_called_once()
-    checked = {call.args[1] for call in run.probe.call_args_list}
-    assert {dim, occupied} <= checked
-    assert occupied not in site
+    assert not run.placed
+
+
+def test_interior_obstacle_cancels_current_flower_and_stops_the_layout(monkeypatch):
+    run = preview_fixture()
+    monkeypatch.setattr(action, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(action, "vision_for", lambda *_: run.vision)
+    run.vision.names = ["白百合"]
+    run.prepare_camera = Mock()
+    run.open_flowers = Mock()
+    run.read_inventory = Mock()
+    run.find_stack = Mock(side_effect=[stack(7), stack(6)])
+    grid = Grid((640, 360), (50., 0.), (0., 50.))
+    run.locate_grid.return_value = grid
+    site = layout_points(grid, 3, 3)
+    before = drop_frames()[0]
+    after = before.copy()
+    after[303:317, 583:597] = (45, 160, 112)
+    run.rt.capture.side_effect = [before, after]
+    run.park.side_effect = [before, before, before, after, after]
+    run.vision.stacks.side_effect = [[stack(7)], [stack(7)], [stack(6)]]
+    run.preview_tile = Mock(side_effect=lambda p: None if p == site[4] else p)
+    commits = []
+
+    def drag(start, confirm, *, cancel_key):
+        assert cancel_key == "stow_tool"
+        commits.append(confirm())
+        return commits[-1]
+
+    run.rt.drag_with_preview.side_effect = drag
+    cells = ["白百合" if i in (0, 4, 8) else None for i in range(9)]
+    with pytest.raises(PlacementError, match="第 2 行第 2 列.*障碍物.*白百合"):
+        run.run(dict(mode="place", rows=3, cols=3, cells=cells))
+    assert commits == [False, True, False]
+    assert [c.args[0] for c in run.preview_tile.call_args_list] == [
+        site[0], site[2], site[8], site[6], site[0], site[4],
+    ]
+    assert run.placed == 1
+    assert run.find_stack.call_count == 2
+    run.rt.swipe.assert_not_called()
 
 
 def test_missing_space_or_failed_recall_never_starts_placement():
@@ -725,17 +702,17 @@ def test_too_little_room_to_move_inward_never_probes_an_adjacent_square():
 
 
 def test_small_layout_drag_stays_inside_both_card_and_target():
-    run = FlowerPlacement(Mock(stopped=False))
+    run = preview_fixture()
+    run.preview_grid = POND_GRID
     before, after = drop_frames()
     after[31:45, 400:414] = (45, 160, 112)
     run.park = Mock(side_effect=[before, after])
-    run.check_bar = Mock()
-    run.probe = Mock(return_value=((407, 38), "empty"))
     run.find_stack = Mock(return_value=Stack("白百合", True, 7, (1240, 650)))
-    run.vision = Mock()
     run.vision.stacks.return_value = [stack(6)]
+    run.rt.capture.side_effect = lambda: preview_frame((407, 38))
     run.place(Target("白百合", 0, 0), (407, 38))
-    assert run.rt.swipe.call_args.args == (1220, 650, 407, 50)
+    assert run.rt.drag_with_preview.call_args.args[0] == (1220, 650)
+    run.rt.move.assert_called_with(407, 50)
     assert run.placed == 1
 
 

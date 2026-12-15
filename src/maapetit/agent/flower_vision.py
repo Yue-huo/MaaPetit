@@ -90,20 +90,6 @@ def grid_near(frame, cursor: Point, vertical_scale=1.0, horizontal_scale=1.0) ->
                 (float(basis[1, 0]), float(basis[1, 1])))
 
 
-def hover_state(bare, hovered, grid: Grid) -> str:
-    """Only the fine cross changes on empty ground. An occupied tile lights up as a whole."""
-    x, y = grid.center
-    r = round(.33 * grid.pitch)
-    area = np.s_[y-r:y+r, x-r:x+r]
-    diff = cv2.absdiff(bare[area], hovered[area]).max(axis=2)
-    changed = (diff > 22).mean()
-    if changed > .45:
-        return "occupied"
-    if .035 < changed < .26:
-        return "empty"
-    return "unknown"
-
-
 def camera_moved(before, current) -> bool:
     """Measure ground translation away from the toolbar and the inventory.
 

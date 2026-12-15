@@ -2367,7 +2367,7 @@ export default {
       synced: 'Synced {{count}} colors to the board. Other counts were kept.',
       capped: 'These counts exceed the board limit and were capped at 99 each. {{names}}',
       stock: 'Keep the buds or flowering plants listed above in game storage. The assistant checks the entire layout first. If any color is short, it shows how many more you need and places no flowers.',
-      autoLocate: 'Switch back to the game and leave the mouse alone. Once stock is confirmed, the assistant sets an overhead view at level 10 and searches outward from the center of the screen. Placement starts only if it finds a {{rows}}×{{cols}} area free of flowers, items and other obstacles.',
+      autoLocate: 'First, find a clear {{rows}}×{{cols}} area in the game with no flowers, items or other obstacles. After starting, switch back to the game and release the mouse. The assistant sets an overhead view at level 10 and checks only the four corners before starting. It checks for a green outline before each drop and stops at the first obstacle. Flowers already placed stay in place.',
       desktop: 'Requires the Windows desktop app and Simplified Chinese game UI.',
       starting: 'Connecting. Switch to the game window.',
       stop: 'Stop',
