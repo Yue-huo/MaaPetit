@@ -2303,7 +2303,7 @@ export default {
     placement: {
       title: '自动摆阵',
       help: '自动摆阵说明',
-      check: '只检测并同步',
+      check: '自动读取花朵数量',
       scanHint: '扫描仓库，合计同色花苞和花株。只更新识别到的花色，其他看板数量保留。',
       noResult: '未取得本次扫描结果，种花看板未更新。',
       synced: '种花看板已同步 {{count}} 种花色，其余保留。',

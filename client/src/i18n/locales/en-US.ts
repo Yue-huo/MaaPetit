@@ -2361,7 +2361,7 @@ export default {
     placement: {
       title: 'Auto-place flowers',
       help: 'How to auto-place flowers',
-      check: 'Scan and sync only',
+      check: 'Read flower counts automatically',
       scanHint: 'Scan storage and add buds and flowering plants of the same color together. Keep board counts for colors that were not detected.',
       noResult: 'No results for this scan. The board was left unchanged.',
       synced: 'Synced {{count}} colors to the board. Other counts were kept.',

@@ -2292,7 +2292,7 @@ export default {
     placement: {
       title: '自動擺陣',
       help: '自動擺陣說明',
-      check: '只檢測並同步',
+      check: '自動讀取花朵數量',
       scanHint: '掃描倉庫，合計同色花苞和花株。只更新辨識到的花色，其他看板數量保留。',
       noResult: '未取得本次掃描結果，種花看板未更新。',
       synced: '種花看板已同步 {{count}} 種花色，其餘保留。',

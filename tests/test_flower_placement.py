@@ -484,7 +484,7 @@ def test_layout_position_is_independent_of_where_the_grid_was_read(rows, cols):
 
 def test_large_layout_stops_when_no_position_clears_both_remaining_controls():
     # In this view every 13x13 layout intersects either the item name or the load meter.
-    grid = Grid((642, 369), (53.96, -1.37), (-.30, 50.62))
+    grid = Grid((640, 360), (53., 0.), (0., 53.))
     assert len(layout_points(grid, 10, 9)) == 90
     assert not layout_points(grid, 13, 13)
 
@@ -547,6 +547,34 @@ def preview_fixture():
     rt.capture.side_effect = lambda: preview_frame(rt.cursor_position())
     rt.drag_with_preview.side_effect = lambda start, check, *, cancel_key: check()
     return run
+
+
+def test_full_layout_fits_below_name_and_right_of_shortcuts():
+    # Measured drag view. The last row needs an inward pointer near the bottom edge.
+    run = preview_fixture()
+    run.locate_grid.return_value = Grid((642, 369), (53.96, -1.37), (-.30, 50.62))
+    corners = [(212, 76), (860, 60), (856, 667), (209, 684)]
+    run.rt.capture.side_effect = [preview_frame(point) for point in corners]
+    site = run.find_site(13, 13, [])
+    assert len(set(site)) == 169
+    assert [site[i] for i in corner_indices(13, 13)] == corners
+    assert [c.args for c in run.rt.move.call_args_list[-4:]] == [*corners[:3], (209, 670)]
+    run.rt.drag_with_preview.assert_called_once()
+
+
+@pytest.mark.parametrize("point", [(205, 44), (90, 79), (90, 108), (917, 45), (996, 45)])
+def test_drag_never_moves_onto_name_shortcuts_or_load_meter(point):
+    run = preview_fixture()
+    run.preview_grid = CENTER_GRID
+    assert run.preview_tile(point) is None
+    run.rt.move.assert_not_called()
+    run.rt.capture.assert_not_called()
+
+
+def test_drag_can_use_space_below_load_meter():
+    run = preview_fixture()
+    run.preview_grid = CENTER_GRID
+    assert run.preview_tile((930, 76)) == TilePreview((930, 76))
 
 
 @pytest.mark.parametrize(("rows", "cols", "start", "end"), [

@@ -99,6 +99,13 @@ def drag_point(point: Point) -> Point:
 
 
 def reachable(center: Point, pointer: Point, grid: Grid) -> bool:
+    # In the 1280×720 drag view, only the E/R hints extend below the item name.
+    x, y = pointer
+    name = x < 245 and y < 70
+    shortcuts = x < 120 and y < 130
+    load_meter = 900 <= x <= 1025 and y < 70
+    if name or shortcuts or load_meter:
+        return False
     # Leave room for cursor rounding and slight perspective at the map edges.
     return (abs(center[0]-pointer[0]) <= .38*grid.right[0]
             and abs(center[1]-pointer[1]) <= .38*grid.down[1])
@@ -120,9 +127,6 @@ def layout_points(grid: Grid, rows: int, cols: int) -> list[Point]:
         for col in range(-radius, radius + 1):
             x, y = grid.point(col, row)
             if not reachable((x, y), drag_point((x, y)), grid):
-                continue
-            # Item name and load meter remain visible while dragging.
-            if (y < 130 and x < 245) or (y < 85 and 890 <= x <= 1030):
                 continue
             if margin <= y < 720-margin:
                 visible[col, row] = (x, y)
