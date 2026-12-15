@@ -24,6 +24,12 @@ class PlacementError(Exception):
 
 
 @dataclass(frozen=True)
+class TilePreview:
+    center: Point
+    blocked: bool = False
+
+
+@dataclass(frozen=True)
 class Target:
     name: str
     col: int
@@ -164,6 +170,7 @@ class FlowerPlacement:
     def __init__(self, rt: Runtime):
         self.rt = rt
         self.placed = 0
+        self.skipped: list[Target] = []
         self.preview_grid: Grid | None = None
         self.map_frame = None
 
@@ -302,7 +309,7 @@ class FlowerPlacement:
         self.move((x, y-24), .06)
         self.move((x, y-120), .3)
 
-    def preview_tile(self, point: Point) -> Point | None:
+    def preview_tile(self, point: Point) -> TilePreview | None:
         assert self.preview_grid is not None
         cursor = drag_point(point)
         if not reachable(point, cursor, self.preview_grid):
@@ -318,12 +325,21 @@ class FlowerPlacement:
             if self.vision.flowers_open(frame):
                 raise PlacementError("拖动预览已中断，请检查花卉栏。")
             self.check_camera(frame)
-            center = preview_center(frame, point, self.preview_grid)
-            if center and reachable(center, pointer, self.preview_grid):
-                return center
+            for blocked in (True, False):
+                center = preview_center(frame, point, self.preview_grid, blocked=blocked)
+                if center and reachable(center, pointer, self.preview_grid):
+                    return TilePreview(center, blocked)
         return None
 
-    def find_site(self, rows, cols, obstacles) -> list[Point]:
+    def check_recall(self, source: Stack):
+        frame = self.park(clear_grid=True)
+        self.check_bar(frame)
+        self.check_camera(frame)
+        if not any((s.name, s.bud, s.count) == (source.name, source.bud, source.count)
+                   for s in self.vision.stacks(frame)):
+            raise PlacementError("未确认预览花卉已收回，请核对仓库和地图。")
+
+    def find_site(self, rows, cols, obstacles) -> list[Point | None]:
         self.log(f"正在画面中央附近定位 {rows}×{cols} 阵型，摆放前只检查四角。请松开鼠标。")
         base = self.park(clear_grid=True)
         self.check_bar(base)
@@ -334,37 +350,36 @@ class FlowerPlacement:
             raise PlacementError(f"当前画面放不下 {rows}×{cols} 阵型，请调整视角或缩小阵型。尚未摆放。")
         corners = [i for i in corner_indices(rows, cols) if not obstacles or not obstacles[i]]
         if not corners:
-            return site
+            return [*site]
 
         stacks = [s for s in self.vision.stacks(base) if s.count]
         if not stacks:
             raise PlacementError("没有可用于检查四角的花卉卡片。")
         source = min(stacks, key=lambda s: abs(s.center[0]-640))
-        blocked: int | None = None
+        blocked: set[int] = set()
+        unreadable: int | None = None
 
         def inspect_corners():
-            nonlocal blocked
+            nonlocal unreadable
             self.lift(source)
             for i in corners:
-                center = self.preview_tile(site[i])
-                if center is None:
-                    blocked = i
+                preview = self.preview_tile(site[i])
+                if preview is None:
+                    unreadable = i
                     break
-                site[i] = center
-            return False  # Recall the preview even if all four corners are clear.
+                # A red corner still gives us the grid center for calibration.
+                site[i] = preview.center
+                if preview.blocked:
+                    blocked.add(i)
+            return False  # Always recall the preview before planting.
 
         self.rt.drag_with_preview(drag_point(source.center), inspect_corners, cancel_key="stow_tool")
-        frame = self.park(clear_grid=True)
-        self.check_bar(frame)
-        self.check_camera(frame)
-        if not any((s.name, s.bud, s.count) == (source.name, source.bud, source.count)
-                   for s in self.vision.stacks(frame)):
-            raise PlacementError("未确认预览花卉已收回，请核对仓库和地图。")
-        if blocked is not None:
-            row, col = divmod(blocked, cols)
-            raise PlacementError(f"第 {row+1} 行第 {col+1} 列的角格有障碍物或未确认绿框。"
-                                 "请先找好整片空地。尚未摆放。")
-        return align_to_corners(site, rows, cols)
+        self.check_recall(source)
+        if unreadable is not None:
+            row, col = divmod(unreadable, cols)
+            raise PlacementError(f"第 {row+1} 行第 {col+1} 列的角格无法确认红框或绿框。尚未摆放。")
+        aligned = align_to_corners(site, rows, cols)
+        return [None if i in blocked else p for i, p in enumerate(aligned)]
 
     def turn_page(self, frame, direction):
         self.check_bar(frame)
@@ -426,21 +441,29 @@ class FlowerPlacement:
                     return stack
         raise PlacementError(f"摆到{target.label}时未找到可用的{target.name}，请检查仓库数量。")
 
-    def place(self, target, pos):
+    def place(self, target: Target, pos: Point) -> bool:
+        """Return False only for a confirmed obstacle after recalling the flower."""
         base = self.park(clear_grid=True)
         self.check_camera(base)
         self.map_frame = base
         source = self.find_stack(target, base)
-        center: Point | None = None
+        preview: TilePreview | None = None
 
         def confirm():
-            nonlocal center
+            nonlocal preview
             self.lift(source)
-            center = self.preview_tile(pos)
-            return center is not None
+            preview = self.preview_tile(pos)
+            return preview is not None and not preview.blocked
 
-        if not self.rt.drag_with_preview(drag_point(source.center), confirm, cancel_key="stow_tool") or center is None:
-            raise PlacementError(f"{target.label}有障碍物或未确认绿框，已取消拖动{target.name}。")
+        dropped = self.rt.drag_with_preview(drag_point(source.center), confirm, cancel_key="stow_tool")
+        if preview is None:
+            raise PlacementError(f"{target.label}无法确认红框或绿框，已取消拖动{target.name}。")
+        if preview.blocked:
+            self.check_recall(source)
+            return False
+        if not dropped:
+            raise PlacementError(f"{target.label}已取消拖动{target.name}。")
+        center = preview.center
         self.check_bar(self.capture())
         # A new flower does not always highlight on hover. Keep the cursor off the
         # map and check the tile against its pre-drag image plus the same stack.
@@ -460,13 +483,20 @@ class FlowerPlacement:
             visible = covered or drop_visible(base, after, center)
             if visible and source.count and count == source.count-1:
                 self.placed += 1
-                self.log(f"已补 {self.placed} 株，{target.label}放入{target.name}。")
-                return
+                self.log(f"已摆放 {self.placed} 株，{target.label}放入{target.name}。")
+                return True
         tile = "已确认绿色可放框" if covered else "目标格已变化" if visible else "未见目标格变化"
         qty = count if count is not None else "未读到"
         kind = "花苞" if source.bud else "花株"
         raise PlacementError(f"{target.label}的{target.name}落位未确认，{tile}，"
                              f"{kind}库存 {source.count} → {qty}。未重试拖放，请核对该格。")
+
+    def progress(self) -> str:
+        result = f"已摆放 {self.placed} 株"
+        if self.skipped:
+            positions = "、".join(t.label for t in self.skipped)
+            result += f"，跳过 {len(self.skipped)} 个障碍格（{positions}）"
+        return result + "。"
 
     def run(self, params):
         if sys.platform != "win32":
@@ -488,8 +518,11 @@ class FlowerPlacement:
         sites = self.find_site(params["rows"], params["cols"], params.get("obstacles", []))
         self.log("定位完成，开始逐株摆放。请保持镜头不动。")
         for target in targets:
-            self.place(target, sites[target.row * params["cols"] + target.col])
-        self.log(f"完成，已摆放 {self.placed} 株。")
+            pos = sites[target.row * params["cols"] + target.col]
+            if pos is None or not self.place(target, pos):
+                self.skipped.append(target)
+                self.log(f"{target.label}有障碍物，跳过{target.name}。")
+        self.log(f"完成，{self.progress()}")
 
 
 @agent_action("maapetit.flower_placement")
@@ -500,7 +533,7 @@ class FlowerPlacementAction(CustomAction):
         try:
             placement.run(params)
         except PlacementError as error:
-            progress = f" 已摆放 {placement.placed} 株，已摆好的花会保留。" if placement.placed else ""
+            progress = f" {placement.progress()}" if placement.placed or placement.skipped else ""
             placement.log(f"已停止。{error}{progress}")
             return False
         return True

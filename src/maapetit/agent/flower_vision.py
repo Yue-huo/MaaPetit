@@ -110,21 +110,26 @@ def camera_moved(before, current) -> bool:
     return len(shifts) >= 3 and bool(np.abs(np.median(shifts, axis=0)).max() >= 4)
 
 
-def preview_center(frame, expected: Point, grid: Grid) -> Point | None:
-    """A valid dragged flower has four bright green edges. A conflict has red stripes."""
+def preview_center(frame, expected: Point, grid: Grid, *, blocked=False) -> Point | None:
+    """Locate the green outline or the red striped square for a blocked drop."""
     x, y = expected
     width, height = grid.right[0], grid.down[1]
     radius = round(max(width, height) * .9)
     left, top = max(0, x-radius), max(0, y-radius)
     crop = frame[top:y+radius+1, left:x+radius+1]
     b, g, r = crop.astype(np.int16).transpose(2, 0, 1)
-    # The bottom of the screen is shaded even when the cards disappear. The
-    # outline also blends with yellow ground markings and can fill the tile.
-    green = (g >= 128) & (10*b <= 3*g) & (r <= g) & (5*r >= 2*g)
+    if blocked:
+        # The conflict overlay fills the square. A few red petals or a thin line do not.
+        mask = (r >= 128) & (r-g >= 52) & (r-b >= 60)
+        if mask.sum() < .4*width*height:
+            return None
+    else:
+        # The bottom is shaded and the outline can blend with yellow ground markings.
+        mask = (g >= 128) & (10*b <= 3*g) & (r <= g) & (5*r >= 2*g)
     # Require both pairs of opposing edges to span a full coarse square.
     center = []
     for axis, length, span, origin in ((0, width, height, left), (1, height, width, top)):
-        edges = np.flatnonzero(green.sum(axis=axis) >= .42*span)
+        edges = np.flatnonzero(mask.sum(axis=axis) >= .42*span)
         if len(edges) < 2 or not .82*length <= edges[-1]-edges[0] <= 1.12*length:
             return None
         center.append(origin + int((edges[0]+edges[-1]+1)//2))
