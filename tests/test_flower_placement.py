@@ -266,17 +266,82 @@ def test_unrecognized_screen_never_toggles_construction():
     rt.swipe.assert_not_called()
 
 
-@pytest.mark.parametrize("overhead", [True, False])
-@pytest.mark.parametrize("at_ten", [True, False])
-def test_camera_only_adjusts_unfinished_steps(overhead, at_ten):
+@pytest.mark.parametrize("sy", [1., .9])
+@pytest.mark.parametrize(("icon", "x"), [("brush", 155), ("moon", 62)])
+def test_camera_icon_matches_only_in_the_toolbar(icon, x, sy):
+    vision = FlowerVision(sy)
+    frame = np.zeros((720, 1280, 3), np.uint8)
+    tile = cv2.resize(vision.ui[icon], None, fx=1., fy=sy, interpolation=cv2.INTER_AREA)
+    h, w = tile.shape[:2]
+    frame[250:250+h, x:x+w] = tile
+    assert vision.button(frame, icon) is None
+    frame[20:20+h, x:x+w] = tile
+    assert vision.button(frame, icon) == (x+w//2, 20+h//2)
+    assert vision.button(frame, "moon" if icon == "brush" else "brush") is None
+
+
+@pytest.mark.parametrize(("returned", "reopen"), [
+    ("items", [(800, 560), (265, 578)]),
+    ("plants", [(265, 578)]),
+    ("flowers", []),
+])
+def test_reset_heading_clicks_once_per_icon_then_restores_flower_list(returned, reopen):
     run = FlowerPlacement(Mock(stopped=False))
     run.vision = Mock()
+    run.rt.capture.side_effect = ["sliding", "before", "animating", "paint"]
+    buttons = {"brush": (175, 37), "moon": (80, 39), "plant": (800, 560), "flower": (265, 578)}
+    run.vision.button.side_effect = lambda frame, name: (
+        None if frame in ("sliding", "animating") else buttons.get(name)
+    )
+    stages = ["items", "plants", "flowers"]
+    run.park = Mock(side_effect=stages[stages.index(returned):])
+    run.vision.menu_stage.side_effect = lambda frame: frame
+    run.reset_heading()
+    assert [call.args for call in run.rt.click.call_args_list] == [(175, 37), (80, 39), *reopen]
+    run.rt.press_key.assert_not_called()
+    run.rt.swipe.assert_not_called()
+
+
+@pytest.mark.parametrize(("missing", "message", "clicks"), [
+    ("brush", "画笔", 0), ("moon", "月亮", 1), ("items", "无法确认当前步骤", 2),
+])
+def test_unconfirmed_reset_stops_before_camera_drag_or_placement(missing, message, clicks):
+    run = FlowerPlacement(Mock(stopped=False))
+    run.vision = Mock()
+    run.vision.button.side_effect = lambda _, name: None if name == missing else (175, 37)
+    run.vision.menu_stage.return_value = None
+    run.grid = Mock()
+    with pytest.raises(PlacementError, match=message):
+        run.prepare_camera()
+    assert run.rt.click.call_count == clicks
+    run.rt.press_key.assert_not_called()
+    run.rt.swipe.assert_not_called()
+    run.grid.assert_not_called()
+
+
+def test_stop_while_waiting_for_moon_never_clicks_again():
+    run = FlowerPlacement(Mock(stopped=False))
+    run.vision = Mock()
+    run.vision.button.return_value = (175, 37)
+    run.rt.capture.side_effect = ["before", TaskStopped("stop")]
+    with pytest.raises(TaskStopped):
+        run.reset_heading()
+    run.rt.click.assert_called_once()
+
+
+@pytest.mark.parametrize("overhead", [True, False])
+@pytest.mark.parametrize("at_ten", [True, False])
+def test_camera_only_adjusts_unfinished_steps_after_reset(overhead, at_ten):
+    run = FlowerPlacement(Mock(stopped=False))
+    run.vision = Mock()
+    run.reset_heading = Mock()
     run.grid = Mock(return_value=Grid((640, 320), (52., 0.), (0., 52.)) if overhead else None)
     run.park = Mock(side_effect=["initial", "zoomed"])
     run.vision.button.side_effect = lambda frame, name: (
         None if name == "ten" and frame == "initial" and not at_ten else (1230, 130)
     )
     run.prepare_camera()
+    run.reset_heading.assert_called_once()
     assert run.rt.click.call_count == int(not at_ten)
     contacts = [call.kwargs.get("contact", 0) for call in run.rt.swipe.call_args_list]
     assert contacts == ([1] if not overhead else []) + ([0] if not at_ten else [])

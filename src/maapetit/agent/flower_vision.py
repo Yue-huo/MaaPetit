@@ -152,6 +152,9 @@ class FlowerVision:
 
     def button(self, frame, name: str) -> Point | None:
         # The construction HUD follows the screen edges, independently of map scale.
+        if name in ("brush", "moon"):
+            # The two unselected toolbar icons are full color and change slots on selection.
+            return self._match(frame[:110, :275], name)
         x1, y1, x2, y2 = {
             "plant": (410, 472, 1100, 590), "flower": (25, 536, 495, 610),
             "ten": (1070, 75, 1210, 200), "selector": (1160, 75, 1275, 200),
@@ -172,12 +175,12 @@ class FlowerVision:
         p = self._match(mask, name)
         return (x1+p[0], y1+p[1]) if p else None
 
-    def _match(self, mask, name) -> Point | None:
+    def _match(self, image, name) -> Point | None:
         target = cv2.resize(self.ui[name], None, fx=self.sx, fy=self.sy, interpolation=cv2.INTER_AREA)
-        h, w = target.shape
-        if mask.shape[0] < h or mask.shape[1] < w:
+        h, w = target.shape[:2]
+        if image.shape[0] < h or image.shape[1] < w:
             return None
-        _, score, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(mask, target, cv2.TM_CCOEFF_NORMED))
+        _, score, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(image, target, cv2.TM_CCOEFF_NORMED))
         return (int(x+w//2), int(y+h//2)) if score >= .74 else None
 
     def flowers_open(self, frame) -> bool:

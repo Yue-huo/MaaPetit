@@ -140,7 +140,28 @@ class FlowerPlacement:
     def grid(self, frame, cursor) -> Grid | None:
         return grid_near(frame, cursor, self.vision.sy, self.vision.sx)
 
+    def wait_camera_icon(self, name, error):
+        # The toolbar slides into view after the bottom bar. Retry recognition only.
+        for attempt in range(6):
+            if attempt:
+                self.rt.sleep(.2)
+            frame = self.capture()
+            point = self.vision.button(frame, name)
+            if point:
+                return frame, point
+        raise PlacementError(error)
+
+    def reset_heading(self):
+        self.log("正在通过画笔回正镜头。")
+        frame, brush = self.wait_camera_icon("brush", "未识别到左上角的画笔，无法回正镜头。")
+        self.check_bar(frame)
+        self.click(brush)
+        _, moon = self.wait_camera_icon("moon", "未识别到月亮图标，请返回「物品」后重试。")
+        self.click(moon)
+        self.select_flowers()
+
     def prepare_camera(self):
+        self.reset_heading()
         self.log("正在检查俯视角度和镜头远近，请暂时松开鼠标。")
         for point in ((640, 320), MAP_CENTER):
             self.move(point, .25)
@@ -185,6 +206,10 @@ class FlowerPlacement:
             self.log("已在主界面，正在进入星球建设。")
             if not self.rt.press_key("construction", post_delay=1.4):
                 raise PlacementError("无法打开星球建设。")
+        return self.select_flowers()
+
+    def select_flowers(self):
+        """Resume from the visible Items tab, including after the camera reset."""
         stage, frame = self.current_menu()
         if stage == "items":
             self.log("已在星球建设，正在打开「植物」。")
