@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass
+from itertools import chain
 from math import ceil, dist
 import sys
 
@@ -12,7 +13,9 @@ from maa.custom_action import CustomAction
 from maapetit.agent.client_config import parse_custom_param
 from maapetit.agent.daily.runtime import Runtime
 from maapetit.agent.file_io import write_json
-from maapetit.agent.flower_vision import Grid, Point, Stack, drop_visible, grid_near, hover_state, vision_for
+from maapetit.agent.flower_vision import (
+    Grid, Point, Stack, drop_visible, grid_near, hover_state, preview_center, vision_for,
+)
 from maapetit.agent.registration import agent_action
 from maapetit.agent.task_control import TaskStopped
 from maapetit.paths import app_root
@@ -80,23 +83,34 @@ def parse_targets(params, names) -> list[Target]:
 MAP_CENTER = (640, 256)  # Between the construction toolbar and inventory, in 1280×720.
 
 
-def candidate_sites(grid: Grid, rows: int, cols: int) -> Iterator[list[Point]]:
-    """Enumerate whole on-screen layouts by distance from the usable map center."""
+def clear_of_controls(point: Point, pitch: float) -> bool:
+    x, y = point
+    top = max(24, round(pitch * .45)) if 390 <= x <= 875 else 110
+    return 45 <= x <= 1160 and top <= y <= 488
+
+
+def candidate_sites(grid: Grid, rows: int, cols: int, *, preview=False,
+                    anchor: Point | None = None) -> Iterator[list[Point]]:
+    """Enumerate complete layouts. The inventory and toolbar disappear during a drag."""
     pitch = grid.pitch
-    radius = ceil(800 / pitch)
+    radius = ceil((1280 if preview else 800) / min(pitch, grid.down[1]))
+    margin = round(grid.down[1] * .5)
     visible: dict[Point, Point] = {}
     for row in range(-radius, radius + 1):
         for col in range(-radius, radius + 1):
             x, y = grid.point(col, row)
-            # At level 10 the first of nine rows can be just 30 px from the top.
-            top = max(24, round(pitch * .45)) if 390 <= x <= 875 else 110
-            if 45 <= x <= 1160 and top <= y <= 488:
+            if preview:
+                if 45 <= x <= 1235 and margin <= y < 720-margin:
+                    visible[col, row] = (x, y)
+            elif clear_of_controls((x, y), pitch):
                 visible[col, row] = (x, y)
 
     def distance(origin):
         x, y = visible[origin]
+        if anchor:
+            return dist((x, y), anchor)
         u, v = grid.point(origin[0] + cols - 1, origin[1] + rows - 1)
-        return dist(((x + u) / 2, (y + v) / 2), MAP_CENTER)
+        return dist(((x + u) / 2, (y + v) / 2), (640, 360) if preview else MAP_CENTER)
 
     if rows * cols > len(visible):
         return
@@ -113,6 +127,7 @@ class FlowerPlacement:
         self.rt = rt
         self.placed = 0
         self.skipped = 0
+        self.preview_grid: Grid | None = None
 
     def log(self, message):
         self.rt.log(f"【自动摆阵】{message}")
@@ -228,9 +243,11 @@ class FlowerPlacement:
         if not self.vision.flowers_open(frame) or not self.vision.button(frame, "plant"):
             raise PlacementError("未确认花卉栏，可能有拖放冲突。请检查游戏画面，未继续操作。")
 
-    def locate_grid(self) -> Grid:
+    def locate_grid(self, anchor: Point | None = None) -> Grid:
         # A junction or a tall plant can obscure the first view of the grid.
-        for point in (MAP_CENTER, (662, 278), (586, 308)):
+        for point in (anchor, MAP_CENTER, (662, 278), (586, 308)):
+            if point is None:
+                continue
             self.move(point, .3)
             frame = self.capture()
             self.check_bar(frame)
@@ -253,26 +270,89 @@ class FlowerPlacement:
             raise PlacementError("粗格位置无法确认，镜头可能已移动。")
         return grid.center, hover_state(base, frame, grid)
 
-    def find_site(self, rows, cols, obstacles) -> list[Point]:
-        self.log(f"正在从画面中央向外寻找 {rows}×{cols} 空地，请松开鼠标。")
-        base = self.park(clear_grid=True)
-        grid = self.locate_grid()
-        # Reuse overlapping hover checks only during this search, before any drops.
+    def lift(self, source: Stack):
+        # Start vertically even if the destination is on the inventory row.
+        x, y = source.center
+        self.move((x, y-24), .06)
+        self.move((x, y-120), .3)
+
+    def preview_tile(self, point: Point) -> Point | None:
+        assert self.preview_grid is not None
+        self.move(point, .2)
+        for attempt in range(2):
+            if attempt:
+                self.rt.sleep(.15)
+            frame = self.capture()
+            pointer = self.rt.cursor_position()
+            if not pointer or dist(pointer, point) > 5:
+                raise PlacementError("鼠标偏离预览格，请保持游戏在前台。")
+            if self.vision.flowers_open(frame):
+                raise PlacementError("拖动预览已中断，请检查花卉栏。")
+            center = preview_center(frame, point, self.preview_grid)
+            if center:
+                return center
+        return None
+
+    def search(self, sites, obstacles, inspect) -> list[Point] | None:
+        # Reuse overlapping checks only during this search, before any drops.
         checked = {}
         blocked = {i for i, value in enumerate(obstacles) if value}
-        for site in candidate_sites(grid, rows, cols):
+        for site in sites:
             required = [p for i, p in enumerate(site) if i not in blocked]
-            if any(checked.get(p) is False for p in required):
+            if any(p in checked and checked[p] is None for p in required):
                 continue
-            for point in sorted(required, key=lambda p: dist(p, MAP_CENTER)):
+            if not self.preview_grid:
+                required.sort(key=lambda p: dist(p, MAP_CENTER))
+            for point in required:
                 if point not in checked:
-                    _, state = self.probe(base, point, searching=True)
-                    checked[point] = state == "empty"
+                    checked[point] = inspect(point)
                 if not checked[point]:
                     break
             else:
-                return site
-        raise PlacementError(f"当前画面没有可确认的 {rows}×{cols} 空地，请换个视角或缩小阵型。尚未摆放。")
+                return [p if i in blocked else checked[p] for i, p in enumerate(site)]
+        return None
+
+    def find_site(self, rows, cols, obstacles) -> list[Point]:
+        self.log(f"正在寻找 {rows}×{cols} 空地，请松开鼠标。")
+        base = self.park(clear_grid=True)
+        no_room = f"当前画面没有可确认的 {rows}×{cols} 空地，请换个视角或缩小阵型。尚未摆放。"
+        if max(rows, cols) >= 10:
+            self.check_bar(base)
+            pond = self.vision.button(base, "pond")
+            anchor = (pond[0]+round(54*self.vision.sx), pond[1]+round(8*self.vision.sy)) if pond else None
+            self.preview_grid = self.locate_grid(anchor)
+            sites = candidate_sites(self.preview_grid, rows, cols, preview=True, anchor=anchor)
+            first = next(sites, None)
+            if first is None:
+                raise PlacementError(no_room)
+            stacks = [s for s in self.vision.stacks(base) if s.count]
+            if not stacks:
+                raise PlacementError("没有可用于检查空地的花卉卡片。")
+            source = min(stacks, key=lambda s: abs(s.center[0]-640))
+            self.log("正在按住花卉预览整阵空地，检查后会按 R 收回。")
+            site = None
+
+            def inspect_layout():
+                nonlocal site
+                self.lift(source)
+                site = self.search(chain((first,), sites), obstacles, self.preview_tile)
+                return False
+
+            self.rt.drag_with_preview(source.center, inspect_layout, cancel_key="stow_tool")
+            frame = self.park(clear_grid=True)
+            self.check_bar(frame)
+            if not any((s.name, s.bud, s.count) == (source.name, source.bud, source.count)
+                       for s in self.vision.stacks(frame)):
+                raise PlacementError("未确认预览花卉已收回，请核对仓库和地图。")
+        else:
+            def hover(point):
+                center, state = self.probe(base, point, searching=True)
+                return center if state == "empty" else None
+
+            site = self.search(candidate_sites(self.locate_grid(), rows, cols), obstacles, hover)
+        if site:
+            return site
+        raise PlacementError(no_room)
 
     def turn_page(self, frame, direction):
         self.check_bar(frame)
@@ -336,17 +416,29 @@ class FlowerPlacement:
 
     def place(self, target, pos):
         base = self.park(clear_grid=True)
-        center, state = self.probe(base, pos)
-        if state != "empty":
-            self.skipped += 1
-            return
-        # Reacquire the card because the list can shift after each placement.
-        source = self.find_stack(target, self.capture())
-        if not self.rt.swipe(*source.center, *center, duration_ms=560, end_hold_ms=350, post_delay=.55):
-            raise PlacementError("花株拖放中断，请检查游戏。")
+        if self.preview_grid:
+            source = self.find_stack(target, base)
+            center = pos
+
+            def confirm():
+                self.lift(source)
+                return self.preview_tile(pos) is not None
+
+            if not self.rt.drag_with_preview(source.center, confirm, cancel_key="stow_tool"):
+                raise PlacementError(f"{target.label}未确认绿色可放框，已取消拖动。")
+        else:
+            center, state = self.probe(base, pos)
+            if state != "empty":
+                self.skipped += 1
+                return
+            # Reacquire the card because the list can shift after each placement.
+            source = self.find_stack(target, self.capture())
+            if not self.rt.swipe(*source.center, *center, duration_ms=560, end_hold_ms=350, post_delay=.55):
+                raise PlacementError("花株拖放中断，请检查游戏。")
         self.check_bar(self.capture())
         # A new flower does not always highlight on hover. Keep the cursor off the
         # map and check the tile against its pre-drag image plus the same stack.
+        covered = self.preview_grid is not None and not clear_of_controls(center, self.preview_grid.pitch)
         after = self.park(clear_grid=True)
         for attempt in range(2):
             if attempt:
@@ -356,12 +448,14 @@ class FlowerPlacement:
             current = next((s for s in self.vision.stacks(after)
                             if (s.name, s.bud) == (source.name, source.bud)), None)
             count = current.count if current else (0 if source.count == 1 else None)
-            visible = drop_visible(base, after, center)
+            # When the HUD returns it can completely cover the target. In that
+            # case the live green outline and a one-unit decrease must agree.
+            visible = covered or drop_visible(base, after, center)
             if visible and source.count and count == source.count-1:
                 self.placed += 1
                 self.log(f"已补 {self.placed} 株，{target.label}放入{target.name}。")
                 return
-        tile = "目标格已变化" if visible else "未见目标格变化"
+        tile = "已确认绿色可放框" if covered else "目标格已变化" if visible else "未见目标格变化"
         qty = count if count is not None else "未读到"
         kind = "花苞" if source.bud else "花株"
         raise PlacementError(f"{target.label}的{target.name}落位未确认，{tile}，"

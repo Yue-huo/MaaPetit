@@ -9,7 +9,10 @@ from maapetit.agent.action import flower_placement as action
 from maapetit.agent.action.flower_placement import (
     MAP_CENTER, FlowerPlacement, PlacementError, Target, candidate_sites, inventory_counts, parse_targets,
 )
-from maapetit.agent.flower_vision import FlowerVision, Grid, Stack, drop_visible, grid_near, hover_state
+from maapetit.agent.daily.runtime import Runtime
+from maapetit.agent.flower_vision import (
+    FlowerVision, Grid, Stack, drop_visible, grid_near, hover_state, preview_center,
+)
 from maapetit.agent.task_control import TaskStopped
 
 
@@ -267,7 +270,7 @@ def test_unrecognized_screen_never_toggles_construction():
 
 
 @pytest.mark.parametrize("sy", [1., .9])
-@pytest.mark.parametrize(("icon", "x"), [("brush", 155), ("moon", 62)])
+@pytest.mark.parametrize(("icon", "x"), [("brush", 155), ("moon", 62), ("pond", 331)])
 def test_camera_icon_matches_only_in_the_toolbar(icon, x, sy):
     vision = FlowerVision(sy)
     frame = np.zeros((720, 1280, 3), np.uint8)
@@ -509,12 +512,12 @@ def test_marked_obstacle_does_not_require_a_clear_square():
     assert len(checked) == 8 and MAP_CENTER not in checked
 
 
-@pytest.mark.parametrize("size", [9, 10])
-def test_no_room_stops_before_inventory_drag(size):
+def test_no_room_stops_before_inventory_drag():
     run, _ = search_fixture(occupied=[MAP_CENTER])
     with pytest.raises(PlacementError, match="尚未摆放"):
-        run.find_site(size, size, [])
+        run.find_site(9, 9, [])
     run.rt.swipe.assert_not_called()
+    run.rt.drag_with_preview.assert_not_called()
 
 
 def test_locate_grid_moves_mouse_automatically_and_stops_if_no_grid():
@@ -534,3 +537,133 @@ def test_nine_rows_fit_between_the_construction_controls_at_level_ten():
     assert len(sites) == 1
     assert sites[0][0] == (427, 33)
     assert sites[0][-1] == (843, 451)
+
+
+POND_GRID = Grid((406, 54), (50.14, .16), (-.41, 49.65))
+
+
+def preview_frame(center, *, height=50, color=(50, 218, 109)):
+    frame = np.full((720, 1280, 3), (48, 151, 71), np.uint8)
+    x, y = center
+    cv2.rectangle(frame, (x-24, y-height//2+1), (x+24, y+height//2-1), color, 2)
+    return frame
+
+
+@pytest.mark.parametrize("height", [50, 45])
+def test_drag_preview_requires_four_green_edges_at_the_expected_tile(height):
+    grid = Grid((405, 54), (50., 0.), (0., float(height)))
+    point = grid.point(12, 12)
+    x, y = point
+    frame = preview_frame(point, height=height)
+    assert preview_center(frame, (x-6, y-8), grid) == point
+    assert not preview_center(frame, (x-25, y), grid)
+    assert not preview_center(preview_frame(point, color=(45, 60, 243)), point, grid)
+    frame[y-6:y+6, x-5:x+5] = (50, 218, 109)
+    frame[y+height//2-4:] = 0
+    assert not preview_center(frame, point, grid)
+    assert not preview_center(np.full_like(frame, (50, 218, 109)), point, grid)
+
+
+def preview_fixture():
+    rt = Mock(stopped=False)
+    run = FlowerPlacement(rt)
+    run.vision = Mock(sx=1., sy=1.)
+    run.vision.button.return_value = (351, 46)
+    run.vision.stacks.return_value = [stack(7)]
+    run.vision.flowers_open.return_value = False
+    run.park = Mock()
+    run.check_bar = Mock()
+    run.locate_grid = Mock(return_value=POND_GRID)
+    rt.cursor_position.side_effect = lambda: rt.move.call_args.args
+    rt.capture.side_effect = lambda: preview_frame(rt.cursor_position())
+    rt.drag_with_preview.side_effect = lambda start, check, *, cancel_key: check()
+    return run
+
+
+@pytest.mark.parametrize(("rows", "cols", "end"), [(10, 9, (803, 502)), (13, 13, (1003, 652))])
+def test_pond_search_includes_tiles_under_inventory_and_cancels_before_placing(rows, cols, end):
+    run = preview_fixture()
+    run.preview_tile = Mock(wraps=run.preview_tile)
+    site = run.find_site(rows, cols, [])
+    run.locate_grid.assert_called_once_with((405, 54))
+    assert site[0] == POND_GRID.center and site[-1] == end
+    assert len(set(site)) == run.preview_tile.call_count == rows*cols
+    assert run.rt.drag_with_preview.call_count == 1
+    assert run.rt.drag_with_preview.call_args.kwargs == {"cancel_key": "stow_tool"}
+    assert run.vision.stacks.call_count == 2
+    assert run.placed == 0
+    run.rt.swipe.assert_not_called()
+
+
+def test_preview_search_skips_conflict_and_reuses_checks_without_pond():
+    run = preview_fixture()
+    run.vision.button.return_value = None
+    conflict = next(candidate_sites(POND_GRID, 10, 9, preview=True))[0]
+    run.preview_tile = Mock(side_effect=lambda p: None if p == conflict else p)
+    site = run.find_site(10, 9, [])
+    run.locate_grid.assert_called_once_with(None)
+    assert conflict not in site
+    assert [call.args[0] for call in run.preview_tile.call_args_list].count(conflict) == 1
+
+
+def test_missing_space_or_failed_recall_never_starts_placement():
+    run = preview_fixture()
+    run.preview_tile = Mock(return_value=None)
+    with pytest.raises(PlacementError, match="尚未摆放"):
+        run.find_site(10, 10, [])
+    run.rt.drag_with_preview.assert_called_once()
+    run.rt.swipe.assert_not_called()
+    run = preview_fixture()
+    with pytest.raises(PlacementError, match="尚未摆放"):
+        run.find_site(16, 13, [])
+    run.rt.drag_with_preview.assert_not_called()
+    run.vision.stacks.side_effect = [[stack(7)], [stack(6)]]
+    run.preview_tile = Mock(side_effect=lambda p: p)
+    with pytest.raises(PlacementError, match="收回"):
+        run.find_site(13, 13, [])
+    assert run.placed == 0
+
+
+@pytest.mark.parametrize(("green", "count", "ok"), [(True, 6, True), (True, 7, False), (False, 6, False)])
+def test_covered_tile_needs_both_live_preview_and_count_decrease(green, count, ok):
+    run = preview_fixture()
+    run.preview_grid = POND_GRID
+    run.find_stack = Mock(return_value=stack(7))
+    run.vision.stacks.return_value = [stack(count)]
+    pos = POND_GRID.point(12, 12)
+    if not green:
+        run.rt.capture.side_effect = lambda: preview_frame(pos, color=(40, 55, 235))
+    target = Target("白百合", 12, 12)
+    if ok:
+        run.place(target, pos)
+        assert run.placed == 1
+    else:
+        with pytest.raises(PlacementError, match="未重试|已取消"):
+            run.place(target, pos)
+        assert run.placed == 0
+    run.rt.drag_with_preview.assert_called_once()
+
+
+@pytest.mark.parametrize("result", ["drop", "recall", "stop"])
+def test_drag_recall_precedes_mouse_release_even_on_stop(result):
+    rt = Mock(stopped=False)
+    rt.game_keys.get.return_value.code = 82
+    events = []
+    adapter = rt._foreground_input.return_value
+    adapter.mouse_down.side_effect = lambda _: events.append("down")
+    adapter.release_mouse.side_effect = lambda _: events.append("up")
+    rt.controller.post_click_key.side_effect = lambda key: events.append(key) or Mock()
+
+    def inspect():
+        events.append("preview")
+        if result == "stop":
+            rt.stopped = True
+            raise TaskStopped("stop")
+        return result == "drop"
+
+    if result == "stop":
+        with pytest.raises(TaskStopped):
+            Runtime.drag_with_preview(rt, (630, 650), inspect, cancel_key="stow_tool")
+    else:
+        assert Runtime.drag_with_preview(rt, (630, 650), inspect, cancel_key="stow_tool") == (result == "drop")
+    assert events == (["down", "preview", "up"] if result == "drop" else ["down", "preview", 82, "up"])

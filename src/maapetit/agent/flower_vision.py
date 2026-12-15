@@ -104,6 +104,28 @@ def hover_state(bare, hovered, grid: Grid) -> str:
     return "unknown"
 
 
+def preview_center(frame, expected: Point, grid: Grid) -> Point | None:
+    """A valid dragged flower has four bright green edges. A conflict has red stripes."""
+    x, y = expected
+    width, height = grid.right[0], grid.down[1]
+    radius = round(max(width, height) * .9)
+    left, top = max(0, x-radius), max(0, y-radius)
+    crop = frame[top:y+radius+1, left:x+radius+1]
+    b, g, r = crop.astype(np.int16).transpose(2, 0, 1)
+    green = (g >= 192) & (g-b > 94) & (g-r > 48)
+    # Project the outline onto both axes. The flower can obscure part of an
+    # edge, but solid grass or isolated green details must not count as a box.
+    center = []
+    for axis, length, span, origin in ((0, width, height, left), (1, height, width, top)):
+        edges = np.flatnonzero(green.sum(axis=axis) >= .48*span)
+        if not 2 <= len(edges) <= .35*length or not .82*length <= edges[-1]-edges[0] <= 1.12*length:
+            return None
+        center.append(origin + int((edges[0]+edges[-1]+1)//2))
+    if abs(center[0]-x) > .32*width or abs(center[1]-y) > .32*height:
+        return None
+    return center[0], center[1]
+
+
 def drop_visible(before, after, center: Point) -> bool:
     """Compare the same target with the pointer off the map in both frames."""
     x, y = center
@@ -155,6 +177,8 @@ class FlowerVision:
         if name in ("brush", "moon"):
             # The two unselected toolbar icons are full color and change slots on selection.
             return self._match(frame[:110, :275], name)
+        if name == "pond":
+            return self._match(frame[:110, :440], name)
         x1, y1, x2, y2 = {
             "plant": (410, 472, 1100, 590), "flower": (25, 536, 495, 610),
             "ten": (1070, 75, 1210, 200), "selector": (1160, 75, 1275, 200),
