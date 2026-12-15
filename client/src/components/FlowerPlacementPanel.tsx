@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { CircleHelp, Crosshair, Play, ScanSearch, Square } from 'lucide-react';
+import { AlertTriangle, CircleHelp, Crosshair, Play, ScanSearch, Square } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { toast } from 'sonner';
 import { create } from 'zustand';
@@ -8,7 +8,7 @@ import { useAppStore } from '@/stores/appStore';
 import { runWorkbenchTask } from '@/services/workbenchTask';
 import { isTauri, isWindowsOS } from '@/utils/paths';
 import { mergeFlowerScan, type FlowerInventory } from '@/utils/flowerBoard';
-import { placementCells } from '@/utils/flowerPlan';
+import { exceedsPlacementLimit, MAX_PLACEMENT_SIDE, placementCells } from '@/utils/flowerPlan';
 import type { FlowerPlantCell } from '@/utils/flowerHybrid';
 import { DialogFrame } from './ui/DialogFrame';
 import { Tooltip } from './ui/Tooltip';
@@ -107,7 +107,7 @@ export function FlowerScanButton() {
   );
 }
 
-function PlacementHelp({ rows, cols }: Pick<Layout, 'rows' | 'cols'>) {
+function PlacementHelp({ instructions }: { instructions: string }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const returningFocus = useRef(false);
@@ -117,7 +117,7 @@ function PlacementHelp({ rows, cols }: Pick<Layout, 'rows' | 'cols'>) {
       <section className="space-y-1">
         <h3 className="font-semibold text-text-primary">{t('flowerWorkbench.placement.start')}</h3>
         <p>{t('flowerWorkbench.placement.stock')}</p>
-        <p>{t('flowerWorkbench.placement.autoLocate', { rows, cols })}</p>
+        <p>{instructions}</p>
       </section>
       <section className="space-y-1">
         <h3 className="font-semibold text-text-primary">{t('flowerWorkbench.placement.check')}</h3>
@@ -152,6 +152,11 @@ export function FlowerPlacementPanel({ rows, cols, cells, obstacles, computing }
   const { active, message } = usePlacement();
   const available = isTauri() && isWindowsOS();
   const label = t('flowerWorkbench.placement.title');
+  const warningId = useId();
+  const oversized = exceedsPlacementLimit(rows, cols);
+  const instructions = oversized
+    ? t('flowerWorkbench.placement.sizeLimit', { rows, cols, limit: MAX_PLACEMENT_SIDE })
+    : t('flowerWorkbench.placement.autoLocate', { rows, cols });
   const place = () => void startTask(label, {
     mode: 'place', rows, cols, cells: placementCells(cells, obstacles), obstacles,
   });
@@ -162,18 +167,25 @@ export function FlowerPlacementPanel({ rows, cols, cells, obstacles, computing }
         <div className="flex items-center gap-1 font-semibold text-text-primary">
           <Crosshair className="mr-0.5 size-4 text-accent" />
           {label}
-          <PlacementHelp rows={rows} cols={cols} />
+          <PlacementHelp instructions={instructions} />
         </div>
         <div className="ml-auto flex flex-wrap items-center gap-2">
           <FlowerScanButton />
           {!active && (
-            <button type="button" disabled={!available || computing || !cells.some((c, i) => c && !obstacles[i])}
+            <button type="button" disabled={!available || computing || oversized || !cells.some((c, i) => c && !obstacles[i])}
+              aria-describedby={oversized ? warningId : undefined}
               onClick={place} className={`${button} border-accent bg-accent text-white hover:opacity-90`}>
               <Play className="size-3.5" />{t('flowerWorkbench.placement.start')}
             </button>
           )}
         </div>
       </div>
+      {oversized && (
+        <p id={warningId} role="status" className="flex items-center gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 leading-relaxed text-text-primary">
+          <AlertTriangle aria-hidden="true" className="size-4 shrink-0 text-warning" />
+          {instructions}
+        </p>
+      )}
       {(active || message) && (
         <p role="status" className="rounded-lg bg-bg-secondary p-2 leading-relaxed text-text-primary">
           {message || t('flowerWorkbench.placement.starting')}

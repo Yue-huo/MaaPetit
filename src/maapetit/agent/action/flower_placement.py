@@ -88,6 +88,7 @@ def parse_targets(params, names) -> list[Target]:
     return targets
 
 
+MAX_PLACEMENT_SIDE = 13
 SCREEN_CENTER = (640, 360)  # The inventory and toolbar disappear while dragging.
 MAP_CENTER = (640, 256)  # Between the construction toolbar and inventory, in 1280×720.
 
@@ -575,6 +576,13 @@ class FlowerPlacement:
     def run(self, params):
         if sys.platform != "win32":
             raise PlacementError("请在 Windows 客户端运行。")
+        if params.get("mode") == "place":
+            rows, cols = params.get("rows"), params.get("cols")
+            if type(rows) is int and type(cols) is int and max(rows, cols) > MAX_PLACEMENT_SIDE:
+                raise PlacementError(
+                    f"当前阵型为 {rows}×{cols}，自动摆阵最多支持 {MAX_PLACEMENT_SIDE}×{MAX_PLACEMENT_SIDE}。"
+                    f"请将行数和列数都调到 {MAX_PLACEMENT_SIDE} 以内。"
+                )
         frame = self.capture()
         self.vision = vision_for(self.rt.capture_vertical_scale, self.rt.capture_horizontal_scale)
         if params.get("mode") == "scan":

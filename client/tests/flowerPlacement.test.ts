@@ -1,9 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import details from '@/data/handbook/flowerDetails.json';
 import { KNOWN_FLOWER_KEYS, mergeFlowerScan } from '@/utils/flowerBoard';
-import { placementCells } from '@/utils/flowerPlan';
+import { exceedsPlacementLimit, placementCells } from '@/utils/flowerPlan';
 
 describe('flower placement', () => {
+  it.each([
+    [13, 13, false], [13, 9, false], [9, 13, false],
+    [14, 9, true], [9, 14, true], [14, 14, true],
+  ] as const)('checks each side of a %i×%i layout independently', (rows, cols, exceeds) => {
+    expect(exceedsPlacementLimit(rows, cols)).toBe(exceeds);
+  });
+
   it('keeps absolute grid indexes while leaving obstacles and empty cells alone', () => {
     const flower = { family: 'winter_adonis', color: 'cream' } as const;
     expect(placementCells([null, flower, flower, null], [false, true, false, false]))
