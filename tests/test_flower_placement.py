@@ -631,6 +631,38 @@ def test_only_a_full_red_tile_is_classified_as_blocked(height):
         assert preview_center(frame, point, grid, blocked=True) is None
 
 
+def test_partial_name_overlay_requires_local_grid_and_all_four_edges():
+    # In the recorded 13x13 top-left cell, the name covers 16 px of the
+    # left side except for a narrow strip near the bottom.
+    grid = Grid((244, 52), (52., 0.), (0., 52.))
+    expected = (242, 51)
+    frame = np.zeros((720, 1280, 3), np.uint8)
+    frame[27:78, 219:270] = (31, 192, 110)
+    frame[27:61, 219:235] = (33, 41, 44)
+    assert preview_center(frame, expected, CENTER_GRID) is None
+    assert preview_center(frame, expected, grid) == grid.center
+    assert preview_center(frame, grid.point(1, 0), grid) is None
+    frame[61:78, 219:235] = 0
+    assert preview_center(frame, expected, grid) is None
+
+
+@pytest.mark.parametrize(("color", "blocked"), [((22, 92, 55), False), ((39, 60, 110), True)])
+def test_bottom_shading_needs_a_filled_preview_on_the_local_grid(color, blocked):
+    point = (875, 685)
+    grid = Grid(point, (52., 0.), (0., 52.))
+    expected = (873, 683)
+    frame = np.full((720, 1280, 3), (29, 95, 38), np.uint8)
+    frame[660:711, 850:901] = color
+    assert preview_center(frame, expected, CENTER_GRID, blocked=blocked) is None
+    assert preview_center(frame, expected, grid, blocked=blocked) == point
+    assert preview_center(frame, expected, grid, blocked=not blocked) is None
+    assert preview_center(frame, grid.point(-1, 0), grid, blocked=blocked) is None
+    frame[660:666] = 0
+    assert preview_center(frame, expected, grid, blocked=blocked) is None
+    frame[:] = color
+    assert preview_center(frame, expected, grid, blocked=blocked) is None
+
+
 def preview_fixture(*, mock_grid=True):
     rt = Mock(stopped=False)
     run = FlowerPlacement(rt)
@@ -946,7 +978,9 @@ def test_covered_tile_needs_both_live_preview_and_count_decrease(green, count, o
     run.rt.drag_with_preview.assert_called_once()
 
 
-@pytest.mark.parametrize("states", [[True], [False, True], [False, False]])
+@pytest.mark.parametrize("states", [
+    [True], [False, True], [False, False, True], [False, False, False, True], [False]*4,
+])
 def test_confirm_recall_before_releasing_left_button(states):
     run = preview_fixture()
     rt = run.rt
@@ -969,8 +1003,24 @@ def test_confirm_recall_before_releasing_left_button(states):
     else:
         with pytest.raises(PlacementError, match="可能已落位"):
             recall()
-    retry = ["stow_tool", "check"] if len(states) > 1 else []
+    retry = ["check"] + ["stow_tool", "check"] * (len(states)-2) if len(states) > 1 else []
     assert events == [82, "check", *retry, "up"]
+    if len(states) > 1:
+        rt.move.assert_called_with(*SCREEN_CENTER)
+
+
+def test_missed_recall_returns_to_a_confirmed_red_tile_before_retrying():
+    run = preview_fixture()
+    run.preview_grid = CENTER_GRID
+    red = CENTER_GRID.point(-2, -1)
+    run.rt.capture.side_effect = [blocked_frame(red), preview_frame(CENTER_GRID.center)]
+    assert run.preview_tile(red) == TilePreview(red, True)
+    assert run.preview_tile(CENTER_GRID.center) == TilePreview(CENTER_GRID.center)
+    run.rt.capture.side_effect = None
+    run.vision.flowers_open.side_effect = [False, False, True]
+    run.rt.hold_key.side_effect = lambda *_: run.rt.move.assert_called_with(*red)
+    run.confirm_cancel()
+    run.rt.hold_key.assert_called_once_with("stow_tool", .16)
 
 
 @pytest.mark.parametrize("result", ["drop", "recall", "stop"])

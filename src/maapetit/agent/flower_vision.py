@@ -113,6 +113,36 @@ def camera_moved(before, current) -> bool:
     return len(shifts) >= 3 and bool(np.abs(np.median(shifts, axis=0)).max() >= 4)
 
 
+def _preview_span(mask, width: float, height: float, left: int, top: int) -> Point | None:
+    # Require both pairs of opposing edges to span a full coarse square.
+    center: list[int] = []
+    for axis, length, span, origin in ((0, width, height, left), (1, height, width, top)):
+        edges = np.flatnonzero(mask.sum(axis=axis) >= .42*span)
+        if len(edges) < 2 or not .82*length <= edges[-1]-edges[0] <= 1.12*length:
+            return None
+        center.append(origin + int((edges[0]+edges[-1]+1)//2))
+    return center[0], center[1]
+
+
+def _edge_preview(mask, grid: Grid, left: int, top: int) -> bool:
+    """Check the edges of a locally measured cell under the name or bottom shading."""
+    x, y = grid.center
+    w, h = round(grid.right[0]/2), round(grid.down[1]/2)
+    cx, cy = x-left, y-top
+    tile = mask[cy-h:cy+h+1, cx-w:cx+w+1]
+    if tile.shape != (2*h+1, 2*w+1):
+        return False
+    # Reject isolated petals, the neighboring preview and broad patches of grass.
+    filled = tile.sum()
+    if filled < .4*tile.size or mask.sum()-filled > .22*tile.size:
+        return False
+    # A long item label can hide most of the left edge. Still require a
+    # visible segment there, and full support on the other three sides.
+    cols, rows = tile.mean(axis=0), tile.mean(axis=1)
+    return bool(cols[:5].max() >= (.22 if y < 100 else .42) and cols[-5:].max() >= .42
+                and rows[:5].max() >= .42 and rows[-5:].max() >= .42)
+
+
 def preview_center(frame, expected: Point, grid: Grid, *, blocked=False) -> Point | None:
     """Locate the green outline or the red striped square for a blocked drop."""
     x, y = expected
@@ -121,25 +151,27 @@ def preview_center(frame, expected: Point, grid: Grid, *, blocked=False) -> Poin
     left, top = max(0, x-radius), max(0, y-radius)
     crop = frame[top:y+radius+1, left:x+radius+1]
     b, g, r = crop.astype(np.int16).transpose(2, 0, 1)
+    at_bottom = y >= 600
     if blocked:
         # The conflict overlay fills the square. A few red petals or a thin line do not.
         mask = (r >= 128) & (r-g >= 52) & (r-b >= 60)
-        if mask.sum() < .4*width*height:
-            return None
     else:
         # The bottom is shaded and the outline can blend with yellow ground markings.
         # The inventory gradient remains at the bottom even with the bar hidden.
-        mask = (g >= (104 if y >= 600 else 128)) & (10*b <= 3*g) & (r <= g) & (5*r >= 2*g)
-    # Require both pairs of opposing edges to span a full coarse square.
-    center = []
-    for axis, length, span, origin in ((0, width, height, left), (1, height, width, top)):
-        edges = np.flatnonzero(mask.sum(axis=axis) >= .42*span)
-        if len(edges) < 2 or not .82*length <= edges[-1]-edges[0] <= 1.12*length:
-            return None
-        center.append(origin + int((edges[0]+edges[-1]+1)//2))
-    if abs(center[0]-x) > .32*width or abs(center[1]-y) > .32*height:
+        green = (10*b <= 3*g) & (r <= g) & (5*r >= 2*g)
+        mask = green & (g >= (104 if at_bottom else 128))
+    center = None if blocked and mask.sum() < .4*width*height else _preview_span(mask, width, height, left, top)
+    if center:
+        return center if abs(center[0]-x) <= .32*width and abs(center[1]-y) <= .32*height else None
+    # On the second look preview_tile fits a fresh grid at the target. Never
+    # infer a partial outline from a distant grid projected across the map.
+    if not at_bottom and not (x <= 275 and y < 100):
         return None
-    return center[0], center[1]
+    if abs(grid.center[0]-x) > .32*width or abs(grid.center[1]-y) > .32*height:
+        return None
+    if at_bottom:
+        mask = ((r >= 96) & (r-g >= 39) & (r-b >= 45)) if blocked else green & (g >= 80)
+    return grid.center if _edge_preview(mask, grid, left, top) else None
 
 
 def drop_visible(before, after, center: Point) -> bool:

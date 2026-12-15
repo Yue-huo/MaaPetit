@@ -201,6 +201,7 @@ class FlowerPlacement:
         self.placed = 0
         self.skipped: list[Target] = []
         self.preview_grid: Grid | None = None
+        self.occupied: Point | None = None
         self.map_frame = None
 
     def log(self, message):
@@ -389,18 +390,25 @@ class FlowerPlacement:
             for blocked in (True, False):
                 center = preview_center(frame, point, grid, blocked=blocked)
                 if center and reachable(center, pointer, self.preview_grid):
+                    if blocked:
+                        self.occupied = pointer
                     return TilePreview(center, blocked)
         return None
 
     def confirm_cancel(self):
-        # The inventory fades back in while LMB is still down. A missed R must
-        # be handled before mouse-up, which would otherwise place the preview.
-        for attempt in range(2):
-            if attempt:
-                self.rt.hold_key("stow_tool", .12)
-            self.rt.sleep(.30 if not attempt else .55)
+        # Keep LMB held during the inventory animation. R can be ignored near
+        # the name overlay; don't keep retrying at the same active green cell.
+        self.rt.sleep(.30)
+        if self.vision.flowers_open(self.capture()):
+            return
+        self.move(self.occupied or SCREEN_CENTER, .2)
+        for _ in range(2):
             if self.vision.flowers_open(self.capture()):
                 return
+            self.rt.hold_key("stow_tool", .16)
+            self.rt.sleep(.60)
+        if self.vision.flowers_open(self.capture()):
+            return
         raise PlacementError("未确认拖花预览已取消，花株可能已落位，请核对地图和库存。")
 
     def check_recall(self, source: Stack):
@@ -557,6 +565,7 @@ class FlowerPlacement:
             # case the live green outline and a one-unit decrease must agree.
             visible = covered or drop_visible(base, after, center)
             if visible and source.count and count == source.count-1:
+                self.occupied = drag_point(center)
                 self.placed += 1
                 self.log(f"已摆放 {self.placed} 株，{target.label}放入{target.name}。")
                 return True
