@@ -10,8 +10,14 @@ import numpy as np
 from maapetit.paths import app_root
 
 DATA = app_root() / "resource" / "data"
+HEADER_BOTTOM = 70
 BOTTOM_SHADE_Y = 600  # Inventory gradient in the normalized 720p drag view.
 Point = tuple[int, int]
+
+
+def over_load_meter(point: Point) -> bool:
+    x, y = point
+    return 900 <= x <= 1025 and y < HEADER_BOTTOM
 
 
 @dataclass(frozen=True)
@@ -126,7 +132,7 @@ def _preview_span(mask, width: float, height: float, left: int, top: int) -> Poi
 
 
 def _edge_preview(mask, grid: Grid, left: int, top: int) -> bool:
-    """Check the edges of a locally measured cell under the name or bottom shading."""
+    """Check the edges of a locally measured cell partly covered by the HUD."""
     x, y = grid.center
     w, h = round(grid.right[0]/2), round(grid.down[1]/2)
     cx, cy = x-left, y-top
@@ -140,12 +146,17 @@ def _edge_preview(mask, grid: Grid, left: int, top: int) -> bool:
     cols, rows = tile.mean(axis=0), tile.mean(axis=1)
     west, east = cols[:5].max(), cols[-5:].max()
     north, south = rows[:5].max(), rows[-5:].max()
-    # At the bottom a shaded lily can leave just a quarter of the lower
-    # edge visible. Only accept this with strong support on all other sides.
-    if y >= BOTTOM_SHADE_Y and min(west, east, north) >= .60:
-        return bool(south >= .22)
+    if over_load_meter(grid.center):
+        # The load meter can mask the top or one side, never the bottom.
+        # All four edges must remain visible, with at most one weak edge.
+        weak, middle, _ = sorted((west, east, north))
+        return bool(south >= .60 and middle >= .50 and weak >= .25)
+    # Shading at the bottom or a yellow ground marking near the top can
+    # obscure the lower edge. Require strong support on the other three.
+    if min(west, east, north) >= .60:
+        return bool(south >= (.22 if y >= BOTTOM_SHADE_Y else .32))
     # At the top a long item label can hide most of the left edge.
-    return bool(west >= (.22 if y < 100 else .42) and min(east, north, south) >= .42)
+    return bool(west >= (.22 if x <= 275 and y < 100 else .42) and min(east, north, south) >= .42)
 
 
 def preview_center(frame, expected: Point, grid: Grid, *, blocked=False) -> Point | None:
@@ -166,11 +177,13 @@ def preview_center(frame, expected: Point, grid: Grid, *, blocked=False) -> Poin
         green = (10*b <= 3*g) & (r <= g) & (5*r >= 2*g)
         mask = green & (g >= (104 if at_bottom else 128))
     center = None if blocked and mask.sum() < .4*width*height else _preview_span(mask, width, height, left, top)
-    if center:
+    # A yellow patch above the top row can pull the measured outline up
+    # even when its overall span looks plausible. Recheck on the local grid.
+    if center and not (y < 100 and abs(center[1]-y) > .20*height):
         return center if abs(center[0]-x) <= .32*width and abs(center[1]-y) <= .32*height else None
     # On the second look preview_tile fits a fresh grid at the target. Never
     # infer a partial outline from a distant grid projected across the map.
-    if not at_bottom and not (x <= 275 and y < 100):
+    if not at_bottom and y >= 100:
         return None
     if abs(grid.center[0]-x) > .32*width or abs(grid.center[1]-y) > .32*height:
         return None

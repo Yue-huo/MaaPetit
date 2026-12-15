@@ -14,6 +14,7 @@ from maapetit.agent.daily.runtime import Runtime
 from maapetit.agent.flower_vision import (
     FlowerVision, Grid, Stack, camera_moved, drop_visible, grid_near, preview_center,
 )
+from maapetit.agent.game_view import REFERENCE_VIEWPORT, GameViewport, parse_game_frame
 from maapetit.agent.task_control import TaskStopped
 
 
@@ -206,6 +207,8 @@ def layout_with_inventory(monkeypatch, pages):
     vision.stacks.side_effect = pages
     monkeypatch.setattr(action, "vision_for", lambda *_: vision)
     run = FlowerPlacement(Mock(stopped=False, capture_vertical_scale=1., capture_horizontal_scale=1.))
+    run.rt.controller.resolution = (2560, 1440)
+    run.rt.viewport = REFERENCE_VIEWPORT
     run.open_flowers = Mock(return_value="flowers")
     run.pages = Mock(return_value=range(len(pages)))
     run.prepare_camera = Mock()
@@ -314,6 +317,8 @@ def test_place_resets_heading_before_selecting_tabs_and_counting(monkeypatch, st
     vision = Mock(names=["白百合"])
     monkeypatch.setattr(action, "vision_for", lambda *_: vision)
     rt = Mock(stopped=False)
+    rt.controller.resolution = (1920, 1080)
+    rt.viewport = REFERENCE_VIEWPORT
     run = FlowerPlacement(rt)
     rt.ui.is_main_hud.side_effect = lambda frame: frame == "hud"
     rt.capture.side_effect = [start, "sliding", "before", "animating", "paint"]
@@ -335,6 +340,7 @@ def test_place_resets_heading_before_selecting_tabs_and_counting(monkeypatch, st
     run.run(dict(mode="place", rows=1, cols=1, cells=["白百合"]))
     entry = ["construction"] if start == "hud" else []
     assert events == [*entry, (175, 37), (80, 39), *remaining, ("stock", "flowers"), "zoom"]
+    assert run.drag_top == 67
     run.place.assert_called_once()
 
 
@@ -593,6 +599,129 @@ def test_top_left_tile_can_be_reached_from_beside_the_name():
     assert action.reachable(site[0], drag_point(site[0]), grid)
 
 
+@pytest.mark.parametrize(("height", "limit"), [
+    (0, 67), (720, 100), (900, 80), (1080, 67), (1200, 60), (1440, 50), (2160, 50),
+])
+def test_drag_top_reserves_at_least_100_client_pixels(height, limit):
+    assert action.drag_top_limit(height) == limit
+    assert drag_point((300, 30), limit) == (300, limit)
+    assert drag_point((300, 690), limit) == (300, 670)
+    if height:
+        assert limit * height // 720 >= 100
+
+
+def test_1080p_nudges_before_picking_up_if_top_row_cannot_be_reached_safely():
+    run = preview_fixture()
+    run.drag_top = action.drag_top_limit(1080)
+    grid = Grid((666, 360), (52.7, 0.), (0., 52.5))
+    assert layout_points(grid, 13, 13)[0] == (244, 45)
+    assert not layout_points(grid, 13, 13, run.drag_top)
+    run.preview_grid = grid
+    assert run.preview_tile((244, 45)) is None
+    run.rt.move.assert_not_called()
+    aligned = Grid((666, 368), grid.right, grid.down)
+    run.hover_grid = Mock(return_value=aligned)
+    run.align_rows(grid, 13, 13)
+    run.rt.hold_key.assert_called_once()
+    key, duration = run.rt.hold_key.call_args.args
+    assert key == "forward" and 0 < duration < .065
+    run.hover_grid.assert_called_once()
+    run.rt.drag_with_preview.assert_not_called()
+    assert len(layout_points(aligned, 13, 13, run.drag_top)) == 169
+
+
+def test_1080p_top_corners_and_actual_drop_use_the_same_safe_pointer():
+    run = preview_fixture()
+    run.drag_top = action.drag_top_limit(1080)
+    grid = Grid((663, 367), (52.66, 0.), (-.03, 52.67))
+    run.locate_grid.return_value = grid
+    points = layout_points(grid, 13, 13, run.drag_top)
+    corners = [points[i] for i in corner_indices(13, 13)]
+    run.rt.capture.side_effect = [preview_frame(p) for p in corners]
+    site = run.find_site(13, 13, [])
+    assert len(set(site)) == 169 and site[0] == (242, 51)
+    moves = [c.args for c in run.rt.move.call_args_list[-4:]]
+    assert moves == [(248, 67), (874, 67), (873, 670), (242, 670)]
+    assert all(action.can_preview(p, grid, run.drag_top) for p in site)
+    run.rt.hold_key.assert_not_called()
+    run.rt.capture.side_effect = lambda: preview_frame(site[0])
+    run.find_stack = Mock(return_value=stack(7))
+    run.vision.stacks.return_value = [stack(6)]
+    assert run.place(Target("白百合", 0, 0), site[0])
+    run.rt.move.assert_called_with(248, 67)
+    assert run.occupied == (248, 67)
+
+
+def test_1080p_inward_probe_rejects_next_row_and_recall_stays_in_bounds():
+    run = preview_fixture()
+    run.drag_top = action.drag_top_limit(1080)
+    run.preview_grid = Grid((663, 367), (52.66, 0.), (-.03, 52.67))
+    point = (874, 51)
+    run.rt.capture.side_effect = lambda: preview_frame((874, 104))
+    assert run.preview_tile(point) is None
+    run.rt.capture.side_effect = lambda: blocked_frame(point)
+    run.rt.cursor_position.side_effect = lambda: (874, 66)
+    assert run.preview_tile(point) == TilePreview(point, True)
+    run.vision.flowers_open.side_effect = [False, True]
+    run.confirm_cancel()
+    assert all(m.args == (874, 67) for m in run.rt.move.call_args_list)
+
+
+def test_letterboxed_16_10_uses_the_height_of_the_16_9_game_area():
+    frame = np.zeros((800, 1280, 3), np.uint8)
+    frame[40:760] = 128
+    viewport, _ = parse_game_frame(frame)
+    assert viewport.height == 720 and viewport.vertical_scale == 1.
+    assert action.drag_top_limit(1200, viewport) == 67
+    assert action.drag_top_limit(1600, viewport) == 50
+
+
+@pytest.mark.parametrize("size", [(1280, 800), (1152, 720)])
+def test_native_16_10_probes_below_the_load_meter_in_the_same_column(size):
+    viewport = GameViewport(size, 0, size[1])
+    run = preview_fixture()
+    run.drag_top = action.drag_top_limit(1600, viewport)
+    assert run.drag_top == action.drag_top_limit(1200, viewport) == 70
+    # Measured at 2560×1600. The top-right tile sits under the load meter.
+    grid = Grid((633, 298), (58.486, -.046), (-.048, 52.749))
+    aligned = Grid((633, 317), grid.right, grid.down)
+    assert not layout_points(grid, 13, 13, run.drag_top)
+    run.hover_grid = Mock(return_value=aligned)
+    run.align_rows(grid, 13, 13)
+    run.rt.hold_key.assert_called_once()
+    key, duration = run.rt.hold_key.call_args.args
+    assert key == "forward" and .04 < duration < .065
+    run.locate_grid.return_value = aligned
+    points = layout_points(aligned, 13, 13, run.drag_top)
+    corners = [points[i] for i in corner_indices(13, 13)]
+    assert action.over_load_meter(corners[1])
+    run.rt.capture.side_effect = [preview_frame(p) for p in corners]
+    site = run.find_site(13, 13, [])
+    assert len(set(site)) == 169 and site[12] == corners[1]
+    moves = [m.args for m in run.rt.move.call_args_list[-4:]]
+    assert moves == [(282, 70), (984, 70), (984, 670), (282, 670)]
+    for point in points:
+        cursor = action.drag_point(point, run.drag_top)
+        mapped = viewport.to_reference(*viewport.to_capture(*cursor))
+        assert action.reachable(point, mapped, aligned)
+
+
+def test_obscured_load_meter_corner_needs_two_grid_readings_for_alignment_only():
+    run = preview_fixture()
+    run.drag_top = 70
+    grid = Grid((633, 317), (58.486, -.046), (-.048, 52.749))
+    run.locate_grid.return_value = grid
+    points = layout_points(grid, 13, 13, run.drag_top)
+    run.preview_tile = Mock(side_effect=[
+        TilePreview(points[0]), None, TilePreview(points[-1]), TilePreview(points[-13]),
+    ])
+    run.held_frame = Mock(return_value=(None, (984, 70)))
+    run.grid = Mock(return_value=Grid(points[12], grid.right, grid.down))
+    site = run.find_site(13, 13, [])
+    assert site[12] == points[12] and run.held_frame.call_count == 2
+    assert not run.placed
+
+
 def test_large_layout_stops_when_no_position_clears_both_remaining_controls():
     # In this view every 13x13 layout intersects either the item name or the load meter.
     grid = Grid((658, 360), (53., 0.), (0., 53.))
@@ -645,6 +774,23 @@ def test_only_a_full_red_tile_is_classified_as_blocked(height):
         assert preview_center(frame, point, grid, blocked=True) is None
 
 
+def test_top_row_ground_marking_cannot_pull_preview_away_from_its_grid():
+    # At 16:10 the yellow marking above the top-left tile and its faint
+    # lower edge combined into a plausible outline 13 pixels too high.
+    grid = Grid((283, 52), (58., 0.), (0., 52.))
+    expected = (282, 51)
+    frame = np.zeros((720, 1280, 3), np.uint8)
+    color = (31, 192, 110)
+    frame[10:15, 266:308] = color
+    frame[27:68, 255:312] = color
+    frame[68:78, 291:312] = color
+    assert preview_center(frame, expected, CENTER_GRID) is None
+    assert preview_center(frame, expected, grid) == grid.center
+    assert preview_center(frame, expected, grid, blocked=True) is None
+    frame[68:78] = 0
+    assert preview_center(frame, expected, grid) is None
+
+
 def test_partial_name_overlay_requires_local_grid_and_all_four_edges():
     # In the recorded 13x13 top-left cell, the name covers 16 px of the
     # left side except for a narrow strip near the bottom.
@@ -658,6 +804,23 @@ def test_partial_name_overlay_requires_local_grid_and_all_four_edges():
     assert preview_center(frame, grid.point(1, 0), grid) is None
     frame[61:78, 219:235] = 0
     assert preview_center(frame, expected, grid) is None
+
+
+@pytest.mark.parametrize(("color", "blocked"), [((31, 192, 110), False), ((50, 73, 206), True)])
+def test_load_meter_can_hide_part_of_one_edge_only_on_a_confirmed_local_grid(color, blocked):
+    grid = Grid((984, 56), (58., 0.), (0., 52.))
+    frame = np.zeros((720, 1280, 3), np.uint8)
+    frame[31:82, 956:1013] = color
+    frame[31:46, 974:1013] = 0  # Only the left part of the top edge remains.
+    assert preview_center(frame, grid.center, CENTER_GRID, blocked=blocked) is None
+    assert preview_center(frame, grid.center, grid, blocked=blocked) == grid.center
+    assert preview_center(frame, grid.center, grid, blocked=not blocked) is None
+    assert preview_center(frame, grid.point(-1, 0), grid, blocked=blocked) is None
+    frame[46:63, 1006:1013] = 0  # A second weak edge is insufficient.
+    assert preview_center(frame, grid.center, grid, blocked=blocked) is None
+    frame[46:63, 1006:1013] = color
+    frame[31:46, 956:974] = 0  # No top edge at all.
+    assert preview_center(frame, grid.center, grid, blocked=blocked) is None
 
 
 @pytest.mark.parametrize(("color", "blocked"), [((22, 92, 55), False), ((39, 60, 110), True)])
@@ -693,6 +856,8 @@ def test_shaded_lily_needs_a_visible_bottom_edge_and_three_strong_edges():
 
 def preview_fixture(*, mock_grid=True):
     rt = Mock(stopped=False)
+    rt.controller.resolution = (2560, 1440)
+    rt.viewport = REFERENCE_VIEWPORT
     run = FlowerPlacement(rt)
     run.vision = Mock(sx=1., sy=1.)
     run.vision.stacks.return_value = [stack(7)]
@@ -899,10 +1064,10 @@ def test_bottom_corner_uses_late_color_before_any_grid_fallback(blocked):
     run.rt.capture.side_effect = [
         preview_frame(points[0]), preview_frame(points[12]), faint, faint, late, preview_frame(points[156]),
     ]
-    run.measure_bottom_corner = Mock()
+    run.measure_covered_corner = Mock()
     aligned = run.find_site(13, 13, [])
     assert aligned[-1] == (None if blocked else br)
-    run.measure_bottom_corner.assert_not_called()
+    run.measure_covered_corner.assert_not_called()
     run.rt.drag_with_preview.assert_called_once()
 
 
@@ -931,7 +1096,7 @@ def test_bottom_corner_out_of_reach_does_not_move_closer_to_scroll_zone():
     run.preview_grid = CENTER_GRID
     run.grid = Mock(return_value=Grid((875, 692), (50., 0.), (0., 50.)))
     run.rt.cursor_position.side_effect = lambda: (875, 670)
-    assert run.measure_bottom_corner((875, 685)) is None
+    assert run.measure_covered_corner((875, 685)) is None
     run.rt.move.assert_not_called()
 
 
