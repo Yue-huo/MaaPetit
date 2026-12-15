@@ -82,6 +82,7 @@ def parse_targets(params, names) -> list[Target]:
     return targets
 
 
+SCREEN_CENTER = (640, 360)  # The inventory and toolbar disappear while dragging.
 MAP_CENTER = (640, 256)  # Between the construction toolbar and inventory, in 1280×720.
 
 
@@ -103,8 +104,8 @@ def clear_of_controls(point: Point, pitch: float) -> bool:
     return 45 <= x <= 1160 and top <= y <= 488
 
 
-def layout_points(grid: Grid, rows: int, cols: int, anchor: Point | None = None) -> list[Point]:
-    """Fit a single layout to the current view using geometry alone."""
+def layout_points(grid: Grid, rows: int, cols: int) -> list[Point]:
+    """Fit the layout as close as possible to the center of the drag view."""
     pitch = grid.pitch
     radius = ceil(1280 / min(pitch, grid.down[1]))
     margin = round(grid.down[1] * .5)
@@ -120,16 +121,14 @@ def layout_points(grid: Grid, rows: int, cols: int, anchor: Point | None = None)
             if margin <= y < 720-margin:
                 visible[col, row] = (x, y)
 
-    def distance(origin):
+    def distance_to_center(origin):
         x, y = visible[origin]
-        if anchor:
-            return dist((x, y), anchor)
         u, v = grid.point(origin[0] + cols - 1, origin[1] + rows - 1)
-        return dist(((x + u) / 2, (y + v) / 2), (640, 360))
+        return dist(((x + u) / 2, (y + v) / 2), SCREEN_CENTER)
 
     if rows * cols > len(visible):
         return []
-    for left, top in sorted(visible, key=distance):
+    for left, top in sorted(visible, key=distance_to_center):
         if (left + cols - 1, top + rows - 1) not in visible:
             continue
         keys = [(left + c, top + r) for r in range(rows) for c in range(cols)]
@@ -286,11 +285,9 @@ class FlowerPlacement:
         if self.map_frame is not None and camera_moved(self.map_frame, frame):
             raise PlacementError("检测到镜头移动，原格位已失效。请重新定位后再摆放。")
 
-    def locate_grid(self, anchor: Point | None = None) -> Grid:
+    def locate_grid(self) -> Grid:
         # A junction or a tall plant can obscure the first view of the grid.
-        for point in (anchor, MAP_CENTER, (662, 278), (586, 308)):
-            if point is None:
-                continue
+        for point in (SCREEN_CENTER, MAP_CENTER, (662, 278), (586, 308)):
             self.move(point, .3)
             frame = self.capture()
             self.check_bar(frame)
@@ -327,14 +324,12 @@ class FlowerPlacement:
         return None
 
     def find_site(self, rows, cols, obstacles) -> list[Point]:
-        self.log(f"正在定位 {rows}×{cols} 阵型，摆放前只检查四角。请松开鼠标。")
+        self.log(f"正在画面中央附近定位 {rows}×{cols} 阵型，摆放前只检查四角。请松开鼠标。")
         base = self.park(clear_grid=True)
         self.check_bar(base)
         self.map_frame = base
-        pond = self.vision.button(base, "pond") if max(rows, cols) >= 10 else None
-        anchor = (pond[0]+round(54*self.vision.sx), pond[1]+round(8*self.vision.sy)) if pond else None
-        self.preview_grid = self.locate_grid(anchor)
-        site = layout_points(self.preview_grid, rows, cols, anchor)
+        self.preview_grid = self.locate_grid()
+        site = layout_points(self.preview_grid, rows, cols)
         if not site:
             raise PlacementError(f"当前画面放不下 {rows}×{cols} 阵型，请调整视角或缩小阵型。尚未摆放。")
         corners = [i for i in corner_indices(rows, cols) if not obstacles or not obstacles[i]]

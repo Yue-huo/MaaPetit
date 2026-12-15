@@ -184,8 +184,6 @@ class FlowerVision:
         if name in ("brush", "moon"):
             # The two unselected toolbar icons are full color and change slots on selection.
             return self._match(frame[:110, :275], name)
-        if name == "pond":
-            return self._match(frame[:110, :440], name)
         x1, y1, x2, y2 = {
             "plant": (410, 472, 1100, 590), "flower": (25, 536, 495, 610),
             "ten": (1070, 75, 1210, 200), "selector": (1160, 75, 1275, 200),

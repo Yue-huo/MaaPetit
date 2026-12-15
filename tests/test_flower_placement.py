@@ -7,8 +7,8 @@ import pytest
 
 from maapetit.agent.action import flower_placement as action
 from maapetit.agent.action.flower_placement import (
-    MAP_CENTER, FlowerPlacement, PlacementError, Target, align_to_corners, corner_indices, drag_point,
-    inventory_counts, layout_points, parse_targets,
+    MAP_CENTER, SCREEN_CENTER, FlowerPlacement, PlacementError, Target, align_to_corners,
+    corner_indices, drag_point, inventory_counts, layout_points, parse_targets,
 )
 from maapetit.agent.daily.runtime import Runtime
 from maapetit.agent.flower_vision import (
@@ -259,7 +259,7 @@ def test_unrecognized_screen_never_toggles_construction():
 
 
 @pytest.mark.parametrize("sy", [1., .9])
-@pytest.mark.parametrize(("icon", "x"), [("brush", 155), ("moon", 62), ("pond", 331)])
+@pytest.mark.parametrize(("icon", "x"), [("brush", 155), ("moon", 62)])
 def test_camera_icon_matches_only_in_the_toolbar(icon, x, sy):
     vision = FlowerVision(sy)
     frame = np.zeros((720, 1280, 3), np.uint8)
@@ -459,11 +459,34 @@ def test_locate_grid_moves_mouse_automatically_and_stops_if_no_grid():
     run.grid = Mock(return_value=None)
     with pytest.raises(PlacementError, match="粗网格"):
         run.locate_grid()
-    assert rt.move.call_args_list[0].args == MAP_CENTER
+    assert rt.move.call_args_list[0].args == SCREEN_CENTER
     rt.swipe.assert_not_called()
 
 
-POND_GRID = Grid((406, 54), (50.14, .16), (-.41, 49.65))
+CENTER_GRID = Grid((655, 353), (50.14, .16), (-.41, 49.65))
+
+
+def test_grid_detection_starts_at_screen_center_and_can_use_a_nearby_grid():
+    rt = Mock(stopped=False)
+    run = FlowerPlacement(rt)
+    run.check_bar = Mock()
+    run.grid = Mock(side_effect=[None, CENTER_GRID])
+    assert run.locate_grid() == CENTER_GRID
+    assert [call.args for call in rt.move.call_args_list] == [(640, 360), MAP_CENTER]
+
+
+@pytest.mark.parametrize("rows,cols", [(9, 9), (10, 9), (9, 10), (13, 13)])
+def test_layout_position_is_independent_of_where_the_grid_was_read(rows, cols):
+    grid = Grid((650, 350), (50., 0.), (0., 50.))
+    nearby = Grid(grid.point(-1, -2), grid.right, grid.down)
+    assert layout_points(grid, rows, cols) == layout_points(nearby, rows, cols)
+
+
+def test_large_layout_stops_when_no_position_clears_both_remaining_controls():
+    # In this view every 13x13 layout intersects either the item name or the load meter.
+    grid = Grid((642, 369), (53.96, -1.37), (-.30, 50.62))
+    assert len(layout_points(grid, 10, 9)) == 90
+    assert not layout_points(grid, 13, 13)
 
 
 def preview_frame(center, *, height=50, color=(50, 218, 109)):
@@ -492,12 +515,11 @@ def preview_fixture():
     rt = Mock(stopped=False)
     run = FlowerPlacement(rt)
     run.vision = Mock(sx=1., sy=1.)
-    run.vision.button.return_value = (351, 46)
     run.vision.stacks.return_value = [stack(7)]
     run.vision.flowers_open.return_value = False
     run.park = Mock(return_value=drop_frames()[0])
     run.check_bar = Mock()
-    run.locate_grid = Mock(return_value=POND_GRID)
+    run.locate_grid = Mock(return_value=CENTER_GRID)
     rt.cursor_position.side_effect = lambda: rt.move.call_args.args
     rt.capture.side_effect = lambda: preview_frame(rt.cursor_position())
     rt.drag_with_preview.side_effect = lambda start, check, *, cancel_key: check()
@@ -505,14 +527,17 @@ def preview_fixture():
 
 
 @pytest.mark.parametrize(("rows", "cols", "start", "end"), [
-    (10, 9, POND_GRID.center, (803, 502)),
-    (13, 13, (256, 54), (852, 651)),  # Shift left of the persistent load indicator.
+    (9, 9, (456, 154), (854, 552)),
+    (10, 9, (456, 154), (854, 602)),
+    (9, 10, (406, 154), (854, 552)),
+    (13, 13, (256, 54), (853, 652)),  # Shift left of the persistent load indicator.
 ])
 def test_only_four_corners_are_previewed_in_one_drag(rows, cols, start, end):
     run = preview_fixture()
     run.preview_tile = Mock(wraps=run.preview_tile)
     site = run.find_site(rows, cols, [])
-    run.locate_grid.assert_called_once_with((405, 54))
+    run.locate_grid.assert_called_once_with()
+    run.vision.button.assert_not_called()
     assert site[0] == start and site[-1] == end
     assert len(set(site)) == rows*cols
     assert [c.args[0] for c in run.preview_tile.call_args_list] == [
@@ -529,12 +554,11 @@ def test_only_four_corners_are_previewed_in_one_drag(rows, cols, start, end):
     (9, 9, [0, 8, 80, 72]), (3, 4, [0, 3, 11, 8]), (1, 4, [0, 3]),
     (4, 1, [0, 3]), (1, 1, [0]), (10, 9, [0, 8, 89, 81]),
 ])
-def test_only_distinct_corners_even_on_small_boards_without_pond(rows, cols, corners):
+def test_only_distinct_corners_are_checked(rows, cols, corners):
     run = preview_fixture()
-    run.vision.button.return_value = None
     run.preview_tile = Mock(side_effect=lambda p: p)
     site = run.find_site(rows, cols, [])
-    run.locate_grid.assert_called_once_with(None)
+    run.locate_grid.assert_called_once_with()
     assert corner_indices(rows, cols) == corners
     assert [c.args[0] for c in run.preview_tile.call_args_list] == [site[i] for i in corners]
 
@@ -560,7 +584,7 @@ def test_actual_corner_positions_correct_accumulated_pitch_error():
 
 def test_failed_corner_stops_without_trying_another_area():
     run = preview_fixture()
-    site = layout_points(POND_GRID, 10, 9, (405, 54))
+    site = layout_points(CENTER_GRID, 10, 9)
     run.preview_tile = Mock(side_effect=[site[0], None])
     with pytest.raises(PlacementError, match="第 1 行第 9 列.*尚未摆放"):
         run.find_site(10, 9, [])
@@ -629,10 +653,10 @@ def test_missing_space_or_failed_recall_never_starts_placement():
 @pytest.mark.parametrize(("green", "count", "ok"), [(True, 6, True), (True, 7, False), (False, 6, False)])
 def test_covered_tile_needs_both_live_preview_and_count_decrease(green, count, ok):
     run = preview_fixture()
-    run.preview_grid = POND_GRID
+    run.preview_grid = CENTER_GRID
     run.find_stack = Mock(return_value=stack(7))
     run.vision.stacks.return_value = [stack(count)]
-    pos = POND_GRID.point(12, 12)
+    pos = layout_points(CENTER_GRID, 13, 13)[-1]
     if not green:
         run.rt.capture.side_effect = lambda: preview_frame(pos, color=(40, 55, 235))
     target = Target("白百合", 12, 12)
@@ -684,7 +708,7 @@ def test_drag_never_presses_if_the_game_did_not_receive_the_initial_move(pointer
 @pytest.mark.parametrize("center", [(408, 38), (53, 341), (1232, 315), (408, 683)])
 def test_inward_pointer_keeps_the_original_preview_center(center):
     run = preview_fixture()
-    run.preview_grid = POND_GRID
+    run.preview_grid = CENTER_GRID
     run.rt.capture.side_effect = lambda: preview_frame(center)
     assert run.preview_tile(center) == center
     cursor = drag_point(center)
@@ -695,7 +719,7 @@ def test_inward_pointer_keeps_the_original_preview_center(center):
 
 def test_too_little_room_to_move_inward_never_probes_an_adjacent_square():
     run = preview_fixture()
-    run.preview_grid = POND_GRID
+    run.preview_grid = CENTER_GRID
     assert run.preview_tile((640, 25)) is None
     run.rt.move.assert_not_called()
     run.rt.capture.assert_not_called()
@@ -703,7 +727,7 @@ def test_too_little_room_to_move_inward_never_probes_an_adjacent_square():
 
 def test_small_layout_drag_stays_inside_both_card_and_target():
     run = preview_fixture()
-    run.preview_grid = POND_GRID
+    run.preview_grid = CENTER_GRID
     before, after = drop_frames()
     after[31:45, 400:414] = (45, 160, 112)
     run.park = Mock(side_effect=[before, after])
@@ -721,18 +745,18 @@ def test_green_preview_on_shaded_and_yellow_ground(color):
     point = (509, 645)
     frame = preview_frame(point, color=color)
     cv2.rectangle(frame, (487, 623), (531, 667), color, -1)
-    assert preview_center(frame, (505, 636), POND_GRID) == point
+    assert preview_center(frame, (505, 636), CENTER_GRID) == point
 
 
 def test_full_cell_pan_cancels_despite_matching_green_box():
     run = preview_fixture()
-    run.preview_grid = POND_GRID
+    run.preview_grid = CENTER_GRID
     point = (560, 337)
     ground = np.random.default_rng(42).integers(40, 120, (720, 1280, 3), dtype=np.uint8)
     run.map_frame = ground
     shifted = np.roll(ground, 50, axis=1)
     cv2.rectangle(shifted, (536, 313), (584, 361), (50, 218, 109), 2)
-    assert preview_center(shifted, point, POND_GRID) == point
+    assert preview_center(shifted, point, CENTER_GRID) == point
     assert camera_moved(ground, shifted)
     run.rt.capture.side_effect = lambda: shifted
     with pytest.raises(PlacementError, match="镜头移动"):
