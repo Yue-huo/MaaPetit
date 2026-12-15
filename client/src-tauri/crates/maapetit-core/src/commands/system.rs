@@ -76,6 +76,8 @@ pub struct Cli {
     pub instance: Option<String>,
     #[arg(short = 'q', long = "quit-after-run")]
     pub quit_after_run: bool,
+    #[arg(long = "replace-pid", hide = true)]
+    pub replace_pid: Option<u32>,
 }
 
 pub fn init_cli() -> &'static Cli {
@@ -1417,6 +1419,9 @@ pub async fn run_action_impl(
 ) -> Result<i32, String> {
     let use_cmd = use_cmd.unwrap_or(false);
 
+    super::config_secrets::reject_sealed_payload(&program)?;
+    super::config_secrets::reject_sealed_payload(&args)?;
+
     info!(
         "run_action: instance_id={}, program={}, wait={}, use_cmd={}",
         instance_id, program, wait_for_exit, use_cmd
@@ -1501,9 +1506,13 @@ pub async fn run_pretask_impl(
     cancel_on_stop: Option<bool>,
 ) -> Result<i32, String> {
     info!(
-        "run_pretask: instance_id={}, program={}, args={:?}, cwd={:?}",
-        instance_id, program, args, cwd
+        "run_pretask: instance_id={}, program={}, args_count={}, cwd={:?}",
+        instance_id, program, args.len(), cwd
     );
+    super::config_secrets::reject_sealed_payload(&program)?;
+    for arg in &args {
+        super::config_secrets::reject_sealed_payload(arg)?;
+    }
 
     // Windows 下相对可执行路径会相对“父进程当前目录”解析，而非下方设置的 `current_dir`，
     // 因此必须先基于 cwd 把相对 exec（如 `agent/go-service`）拼成绝对路径，复用 Agent
@@ -1609,6 +1618,17 @@ pub fn get_start_instance() -> Option<String> {
 /// 检查命令行是否包含 -q/--quit-after-run 参数（任务完成后关闭自身）
 pub fn has_quit_after_run_flag() -> bool {
     init_cli().quit_after_run
+}
+
+/// 获取应用内重启交接时传入的旧进程 PID（环境变量优先，命令行 `--replace-pid` 兜底）。
+///
+/// `AppHandle::restart()` 会原样复用当前进程的 argv，`restart_as_admin` 传过的
+/// `--replace-pid` 因此会一代代继承成陈旧 PID；环境变量每次重启都会重写，优先级更高。
+pub fn get_replace_pid() -> Option<u32> {
+    std::env::var(crate::single_instance::REPLACE_PID_ENV)
+        .ok()
+        .and_then(|raw| raw.trim().parse::<u32>().ok())
+        .or(init_cli().replace_pid)
 }
 
 #[cfg(windows)]
