@@ -110,11 +110,11 @@ def test_page_turn_never_drags_indicator_when_cards_are_missing():
     run.rt.swipe.assert_not_called()
 
 
-@pytest.mark.parametrize(("rows", "cols"), [(14, 9), (9, 14), (14, 14)])
+@pytest.mark.parametrize(("rows", "cols"), [(17, 9), (9, 17), (17, 17)])
 def test_oversized_layout_stops_before_game_capture_or_input(monkeypatch, rows, cols):
     monkeypatch.setattr(action, "sys", SimpleNamespace(platform="win32"))
     rt = Mock(stopped=False)
-    with pytest.raises(PlacementError, match=f"{rows}×{cols}.*13×13"):
+    with pytest.raises(PlacementError, match=f"{rows}×{cols}.*16×16"):
         FlowerPlacement(rt).run(dict(mode="place", rows=rows, cols=cols, cells=["白百合"] * (rows*cols)))
     assert not rt.method_calls
 
@@ -128,7 +128,7 @@ def test_placement_preserves_empty_first_row_and_obstacles():
         parse_targets({**params, "rows": 3}, ["白百合"])
 
 
-def lattice(step, rotation, vertical):
+def lattice(step, rotation, vertical, radius=6):
     img = np.full((720, 1280, 3), (90, 95, 16), np.uint8)
     cx, cy = 640, 360
     for j in range(-4, 5):
@@ -137,7 +137,7 @@ def lattice(step, rotation, vertical):
             for dx, color in [(0, (183, 171, 164)), (step//2, (125, 122, 66))]:
                 cv2.line(img, (x+dx, y), (x+dx, y+step), color, 1)
                 cv2.line(img, (x, y+dx), (x+step, y+dx), color, 1)
-            pts = np.int32([[x-6, y], [x, y+6], [x+6, y], [x, y-6]])
+            pts = np.int32([[x-radius, y], [x, y+radius], [x+radius, y], [x, y-radius]])
             cv2.fillConvexPoly(img, pts, (183, 171, 164))
     matrix = cv2.getRotationMatrix2D((cx, cy), rotation, 1.)
     matrix[1] *= vertical
@@ -153,6 +153,18 @@ def test_coarse_grid_rejects_half_steps_and_tracks_rotation(step, rotation, sy):
     assert grid.center == pytest.approx(origin, abs=2)
     assert grid.pitch == pytest.approx(step, abs=2)
     assert grid.point(2, 0)[1] == pytest.approx(360-2*step*np.sin(np.radians(rotation))*sy, abs=3)
+
+
+@pytest.mark.parametrize(("step", "sy"), [(40, 1.), (40, .90), (45, .90)])
+def test_zoomed_out_grid_accepts_small_diamonds_but_not_plain_crossings(step, sy):
+    # At full zoom-out each diamond can fill fewer than 49 of 81 pixels.
+    frame = cv2.GaussianBlur(lattice(step, 0, sy, radius=4), (3, 3), .45)
+    grid = grid_near(frame, SCREEN_CENTER, sy)
+    assert grid is not None
+    assert grid.center == pytest.approx(SCREEN_CENTER, abs=1)
+    assert grid.pitch == pytest.approx(step, abs=1)
+    assert grid.down[1] == pytest.approx(step*sy, abs=1)
+    assert grid_near(lattice(step, 0, sy, radius=0), SCREEN_CENTER, sy) is None
 
 
 def test_missing_or_oblique_grid_not_accepted():
@@ -199,6 +211,7 @@ def test_only_scan_skips_site_search_and_camera_and_writes_one_snapshot(monkeypa
     run.prepare_camera.assert_not_called()
     assert save.call_args.args[1] == {"id": "test", "counts": {"白百合": 54}}
     rt.swipe.assert_not_called()
+    rt.scroll.assert_not_called()
     rt.cursor_position.assert_not_called()
     run.find_site.assert_not_called()
 
@@ -231,6 +244,7 @@ def test_shortage_in_later_cells_blocks_whole_layout_and_reports_each_color(monk
     assert "青百合需 1 株，识别到 0 株，缺 1 株" in str(error.value)
     assert "白百合" not in str(error.value)
     run.prepare_camera.assert_not_called()
+    run.rt.scroll.assert_not_called()
     run.find_site.assert_not_called()
     run.place.assert_not_called()
     action.write_json.assert_not_called()
@@ -391,6 +405,17 @@ def test_camera_only_adjusts_unfinished_steps_after_reset(overhead, at_ten):
     assert run.rt.click.call_count == int(not at_ten)
     contacts = [call.kwargs.get("contact", 0) for call in run.rt.swipe.call_args_list]
     assert contacts == ([1] if not overhead else []) + ([0] if not at_ten else [])
+    run.rt.scroll.assert_called_once_with(*SCREEN_CENTER, dy=-120, steps=12, step_interval=.06, post_delay=.6)
+
+
+def test_failed_wheel_zoom_stops_before_dragging():
+    run = preview_fixture()
+    run.hover_grid = Mock(return_value=CENTER_GRID)
+    run.rt.scroll.return_value = False
+    with pytest.raises(PlacementError, match="拉远镜头"):
+        run.prepare_camera(16, 16)
+    run.rt.drag_with_preview.assert_not_called()
+    run.rt.hold_key.assert_not_called()
 
 
 @pytest.mark.parametrize(("y", "key"), [(332, "backward"), (335, "forward")])
@@ -399,7 +424,7 @@ def test_clipped_rows_nudge_towards_the_nearest_row_then_measure_again_while_hel
     clipped = Grid((666, y), (52.63, 0.), (0., 52.5))
     assert not layout_points(clipped, 13, 13)
     actual = Grid((666, 360), (52.7, 0.), (0., 52.5))
-    run.grid = Mock(side_effect=[clipped, Grid((666, 355), clipped.right, clipped.down), actual])
+    run.grid = Mock(side_effect=[CENTER_GRID, clipped, Grid((666, 355), clipped.right, clipped.down), actual])
     run.prepare_camera(13, 13)
     run.rt.hold_key.assert_called_once_with(key, .065)
     run.rt.drag_with_preview.assert_not_called()
@@ -450,6 +475,22 @@ def test_zoom_change_discards_the_old_grid_before_alignment():
     run.prepare_camera(13, 13)
     assert run.hover_grid.call_count == 3
     run.rt.hold_key.assert_called_once_with("backward", .065)
+
+
+def test_wheel_zoom_remeasures_at_level_ten_and_centers_even_rows_on_a_grid_line():
+    run = preview_fixture()
+    run.drag_top = 70
+    clipped = Grid((638, 330), (40.46, 0.), (0., 40.33))
+    aligned = Grid((638, 350), clipped.right, clipped.down)
+    assert not layout_points(clipped, 16, 16, run.drag_top)
+    assert len(layout_points(aligned, 16, 16, run.drag_top)) == 256
+    run.hover_grid = Mock(side_effect=[CENTER_GRID, clipped, aligned])
+    run.prepare_camera(16, 16)
+    run.rt.scroll.assert_called_once()
+    run.rt.swipe.assert_not_called()
+    run.rt.hold_key.assert_called_once()
+    assert run.rt.hold_key.call_args.args[0] == "forward"
+    assert run.hover_grid.call_count == 3
 
 
 def test_unconfirmed_camera_stops_before_site_search(monkeypatch):
@@ -916,6 +957,45 @@ def test_drag_precedes_grid_read_and_only_the_four_corners_are_probed():
     assert drag_point(site[12]) == (895, 50)
     assert all(action.can_preview(p, run.preview_grid) for p in site)
     run.rt.drag_with_preview.assert_called_once()
+
+
+@pytest.mark.parametrize(("width", "height"), [(1920, 1080), (2560, 1440), (1920, 1200), (2560, 1600)])
+def test_full_width_zoomed_out_placement_stays_in_bounds(monkeypatch, width, height):
+    monkeypatch.setattr(action, "sys", SimpleNamespace(platform="win32"))
+    run = preview_fixture()
+    rt = run.rt
+    rt.controller.resolution = (width, height)
+    viewport = GameViewport((width, height), 0, height)
+    rt.viewport = viewport
+    run.vision.names = ["白百合"]
+    monkeypatch.setattr(action, "vision_for", lambda *_: run.vision)
+    run.open_flowers = Mock()
+    run.read_inventory = Mock()
+    # Full zoom-out at 1440p. Native 16:10 compresses the y axis relative to x.
+    grid = Grid((638, 343), (40.46 / viewport.vertical_scale, -.05), (.06, 40.33))
+    run.hover_grid = Mock(return_value=grid)
+    run.locate_grid.return_value = grid
+    points = layout_points(grid, 16, 16, action.HEADER_BOTTOM)
+    assert len(set(points)) == 256
+    corners = [points[i] for i in corner_indices(16, 16)]
+
+    def green(p):
+        x, y = p
+        frame = np.full((720, 1280, 3), (48, 151, 71), np.uint8)
+        w = round(grid.right[0]/2) - 1
+        cv2.rectangle(frame, (x-w, y-19), (x+w, y+19), (50, 218, 109), 2)
+        return frame
+
+    rt.capture.side_effect = [green(SCREEN_CENTER), *(green(p) for p in corners)]
+    run.place = Mock(return_value=True)
+    run.run(dict(mode="place", rows=16, cols=16, cells=["白百合"] + [None]*254 + ["白百合"]))
+    assert [call.args[1] for call in run.place.call_args_list] == [points[0], points[-1]]
+    assert [c.args for c in rt.move.call_args_list[-4:]] == [drag_point(p, run.drag_top) for p in corners]
+    for point in points:
+        cursor = drag_point(point, run.drag_top)
+        assert cursor[1] * height / 720 >= 100
+        assert cursor[1] <= action.DRAG_BOTTOM
+        assert action.reachable(point, viewport.to_reference(*viewport.to_capture(*cursor)), grid)
 
 
 def test_grid_is_not_read_with_inventory_still_visible():

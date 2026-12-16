@@ -12,6 +12,7 @@ from maapetit.paths import app_root
 DATA = app_root() / "resource" / "data"
 HEADER_BOTTOM = 70
 BOTTOM_SHADE_Y = 600  # Inventory gradient in the normalized 720p drag view.
+MIN_GRID_JUNCTIONS = 9
 Point = tuple[int, int]
 
 
@@ -44,14 +45,20 @@ def _intersections(red):
     peaks &= red[7:-7, 7:-7] > 68
     row, col = np.nonzero(peaks)
     windows = np.lib.stride_tricks.sliding_window_view(red, (9, 9))[row+3, col+3].astype(np.int16)
-    filled = (windows > windows.min(axis=(1, 2), keepdims=True)+38).sum(axis=(1, 2))
-    return np.column_stack((col, row))[filled >= 49] + 7
+    bright = windows > windows.min(axis=(1, 2), keepdims=True)+38
+    filled = bright.sum(axis=(1, 2))
+    keep = filled >= 49
+    if keep.sum() < MIN_GRID_JUNCTIONS:
+        # At full zoom-out a 40 px tile has a smaller diamond. Its 5x5 core
+        # stays bright, unlike the hollow corners of a thin half-grid crossing.
+        keep |= (filled >= 32) & (bright[:, 2:7, 2:7].sum(axis=(1, 2)) >= 22)
+    return np.column_stack((col, row))[keep] + 7
 
 
-def _step(deltas, axis):
+def _step(deltas, axis, scale):
     along, across = deltas[:, :, axis], deltas[:, :, 1-axis]
     lengths = np.hypot(along, across)
-    ok = (along > 0) & (abs(across) < along*.74) & (lengths > 38) & (lengths < 91)
+    ok = (along > 0) & (abs(across) < along*.74) & (lengths > 38*scale) & (lengths < 91)
     nearest = np.argmin(np.where(ok, lengths, np.inf), axis=1)
     vectors = deltas[np.arange(len(deltas)), nearest][ok.any(axis=1)]
     if len(vectors) < 4:
@@ -67,10 +74,10 @@ def grid_near(frame, cursor: Point, vertical_scale=1.0, horizontal_scale=1.0) ->
     if min(area.shape[:2]) < 50:
         return None
     points = _intersections(area[:, :, 2]) + [left, top]
-    if not 9 <= len(points) <= 150:
+    if not MIN_GRID_JUNCTIONS <= len(points) <= 150:
         return None
     deltas = points[None, :, :] - points[:, None, :]
-    right, down = _step(deltas, 0), _step(deltas, 1)
+    right, down = _step(deltas, 0, horizontal_scale), _step(deltas, 1, vertical_scale)
     if right is None or down is None:
         return None
     basis = np.array([right, down], dtype=float)
@@ -80,7 +87,7 @@ def grid_near(frame, cursor: Point, vertical_scale=1.0, horizontal_scale=1.0) ->
     matches = np.linalg.norm(steps @ basis - deltas, axis=2) < 5
     anchor = matches.sum(axis=1).argmax()
     offsets, keep = steps[anchor], matches[anchor]
-    if keep.sum() < 9:
+    if keep.sum() < MIN_GRID_JUNCTIONS:
         return None
     fit, _, rank, _ = np.linalg.lstsq(np.column_stack((offsets[keep], np.ones(keep.sum()))),
                                      points[keep], rcond=None)

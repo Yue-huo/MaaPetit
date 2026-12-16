@@ -91,7 +91,7 @@ def parse_targets(params, names) -> list[Target]:
     return targets
 
 
-MAX_PLACEMENT_SIDE = 13
+MAX_PLACEMENT_SIDE = 16
 DRAG_TOP = 50
 DRAG_BOTTOM = 670
 SCREEN_CENTER = (640, 360)  # The inventory and toolbar disappear while dragging.
@@ -102,7 +102,7 @@ def drag_top_limit(client_height: int, viewport: GameViewport = REFERENCE_VIEWPO
     # 50 reference pixels gave 100 client pixels at 1440p but only 75 at
     # 1080p, where dragging can scroll the map. Keep the larger clearance.
     height = round(client_height * viewport.height / viewport.frame_size[1])
-    # At native 16:10, 13 columns can span the load meter. Pass below it
+    # At native 16:10, wide layouts can span the load meter. Pass below it
     # within the same tile. A letterboxed viewport still has 16:9 geometry.
     top = HEADER_BOTTOM if viewport.detected_profile == DisplayProfile.FULLSCREEN else DRAG_TOP
     return max(top, ceil(100 * 720 / (height or 1080)))
@@ -275,16 +275,17 @@ class FlowerPlacement:
             if not grid or layout_points(grid, rows, cols, self.drag_top):
                 return
             x, y = grid.center
-            # Center between the two safe pointer limits before picking up a flower.
+            # An even number of rows centers on a grid line, an odd number on a tile.
             middle = (self.drag_top + DRAG_BOTTOM) / 2
-            shift = round(remainder(middle - y, grid.down[1]))
+            phase = grid.down[1] / 2 if rows % 2 == 0 else 0
+            shift = round(remainder(middle - y - phase, grid.down[1]))
             centered = Grid((x, y + shift), grid.right, grid.down)
             if not shift or not layout_points(centered, rows, cols, self.drag_top):
                 return
             self.log("正在微调镜头，让上下边缘的格子完整显示。")
             duration = .065
             if self.drag_top > DRAG_TOP:
-                # Only a narrow band fits all 13 rows. Scale down a half-tile
+                # Only a narrow band fits the largest layouts. Scale down a half-tile
                 # tap for smaller corrections, then measure again.
                 duration = max(.04, duration * abs(shift) / (grid.down[1] / 2))
             self.rt.hold_key("forward" if shift > 0 else "backward", duration)
@@ -294,8 +295,7 @@ class FlowerPlacement:
 
     def prepare_camera(self, rows: int, cols: int):
         self.log("正在检查俯视角度和镜头远近，请暂时松开鼠标。")
-        grid = self.hover_grid()
-        if grid is None:
+        if self.hover_grid() is None:
             self.log("正在调整到俯视。")
             if not self.rt.swipe(640, 160, 640, 596, duration_ms=550, contact=1):
                 raise PlacementError("未能调到俯视，请保持游戏在前台并松开鼠标后重试。")
@@ -314,10 +314,13 @@ class FlowerPlacement:
             frame = self.park()
             if not self.vision.button(frame, "ten"):
                 raise PlacementError("未确认已切到 10 层，请检查右侧层数后重试。")
-            grid = None  # The pitch has changed.
-        if rows == 13:
-            # Hover may guide a nudge, but only the held view decides placement.
-            self.align_rows(grid or self.hover_grid(), rows, cols)
+        # The wheel zoom is independent of the level selector and persists between runs.
+        self.log("正在将镜头拉到最远。")
+        if not self.rt.scroll(*SCREEN_CENTER, dy=-120, steps=12, step_interval=.06, post_delay=.6):
+            raise PlacementError("未能拉远镜头，请保持游戏在前台并松开鼠标后重试。")
+        if rows >= 13:
+            # Zoom changes the lattice. Only the held view decides placement.
+            self.align_rows(self.hover_grid(), rows, cols)
 
     def current_menu(self):
         # Moving away clears hover tooltips. Wait for the tab transition before deciding.
@@ -659,6 +662,10 @@ class FlowerPlacement:
         self.read_inventory(flowers, required)
         self.log("整阵库存充足。")
         self.drag_top = drag_top_limit(self.rt.controller.resolution[1], self.rt.viewport)
+        if params["cols"] == MAX_PLACEMENT_SIDE:
+            # For a full-width layout, pass below the load meter instead of
+            # shifting the whole planting area several columns to the left.
+            self.drag_top = max(self.drag_top, HEADER_BOTTOM)
         self.prepare_camera(params["rows"], params["cols"])
         sites = self.find_site(params["rows"], params["cols"], params.get("obstacles", []))
         self.log("定位完成，开始逐株摆放。请保持镜头不动。")

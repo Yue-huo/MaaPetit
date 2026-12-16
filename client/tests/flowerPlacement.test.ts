@@ -7,7 +7,8 @@ import { exceedsPlacementLimit, placementCells } from '@/utils/flowerPlan';
 describe('flower placement', () => {
   it.each([
     [13, 13, false], [13, 9, false], [9, 13, false],
-    [14, 9, true], [9, 14, true], [14, 14, true],
+    [14, 9, false], [9, 15, false], [16, 16, false],
+    [17, 9, true], [9, 17, true], [17, 17, true],
   ] as const)('checks each side of a %i×%i layout independently', (rows, cols, exceeds) => {
     expect(exceedsPlacementLimit(rows, cols)).toBe(exceeds);
   });
