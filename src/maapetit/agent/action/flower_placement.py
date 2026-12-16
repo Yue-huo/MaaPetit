@@ -316,8 +316,9 @@ class FlowerPlacement:
                 raise PlacementError("未确认已切到 10 层，请检查右侧层数后重试。")
         # The wheel zoom is independent of the level selector and persists between runs.
         self.log("正在将镜头拉到最远。")
-        if not self.rt.scroll(*SCREEN_CENTER, dy=-120, steps=12, step_interval=.06, post_delay=.6):
+        if not self.rt.scroll_in_place(*SCREEN_CENTER, dy=-120, steps=12):
             raise PlacementError("未能拉远镜头，请保持游戏在前台并松开鼠标后重试。")
+        self.rt.sleep(.6)
         if rows >= 13:
             # Zoom changes the lattice. Only the held view decides placement.
             self.align_rows(self.hover_grid(), rows, cols)

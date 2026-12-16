@@ -212,6 +212,7 @@ def test_only_scan_skips_site_search_and_camera_and_writes_one_snapshot(monkeypa
     assert save.call_args.args[1] == {"id": "test", "counts": {"白百合": 54}}
     rt.swipe.assert_not_called()
     rt.scroll.assert_not_called()
+    rt.scroll_in_place.assert_not_called()
     rt.cursor_position.assert_not_called()
     run.find_site.assert_not_called()
 
@@ -245,6 +246,7 @@ def test_shortage_in_later_cells_blocks_whole_layout_and_reports_each_color(monk
     assert "白百合" not in str(error.value)
     run.prepare_camera.assert_not_called()
     run.rt.scroll.assert_not_called()
+    run.rt.scroll_in_place.assert_not_called()
     run.find_site.assert_not_called()
     run.place.assert_not_called()
     action.write_json.assert_not_called()
@@ -405,13 +407,55 @@ def test_camera_only_adjusts_unfinished_steps_after_reset(overhead, at_ten):
     assert run.rt.click.call_count == int(not at_ten)
     contacts = [call.kwargs.get("contact", 0) for call in run.rt.swipe.call_args_list]
     assert contacts == ([1] if not overhead else []) + ([0] if not at_ten else [])
-    run.rt.scroll.assert_called_once_with(*SCREEN_CENTER, dy=-120, steps=12, step_interval=.06, post_delay=.6)
+    run.rt.scroll_in_place.assert_called_once_with(*SCREEN_CENTER, dy=-120, steps=12)
+
+
+def test_wheel_keeps_pointer_over_map_without_controller_scroll(monkeypatch):
+    rt = Mock(stopped=False)
+    rt.cursor_position.return_value = SCREEN_CENTER
+    adapter = Mock(spec=Win32ForegroundInput)
+    adapter.user32 = object()
+    adapter.wheel_tick.side_effect = Win32ForegroundInput.wheel_tick.__get__(adapter)
+    rt._foreground_input.return_value = adapter
+    send = Mock(return_value=True)
+    monkeypatch.setattr("maapetit.agent.navigation.controller.send_mouse", send)
+    assert Runtime.scroll_in_place(rt, *SCREEN_CENTER, dy=-120, steps=12)
+    rt.move.assert_called_once_with(*SCREEN_CENTER)
+    rt.controller.post_scroll.assert_not_called()
+    assert send.call_count == 12
+    for tick in send.call_args_list:
+        assert tick.args == (adapter.user32, 0x0800)
+        assert tick.kwargs == {"data": -120}
+
+
+@pytest.mark.parametrize("interruption", ["focus", "pointer", "stop", "input"])
+def test_wheel_interrupts_before_further_ticks(monkeypatch, interruption):
+    rt = Mock(stopped=False)
+    rt.cursor_position.return_value = SCREEN_CENTER
+    adapter = Mock(spec=Win32ForegroundInput)
+    adapter.user32 = object()
+    adapter.wheel_tick.side_effect = Win32ForegroundInput.wheel_tick.__get__(adapter)
+    rt._foreground_input.return_value = adapter
+
+    def first_tick(*args, **kwargs):
+        if interruption == "focus":
+            adapter.poll_input_focus.return_value = False
+        if interruption == "pointer":
+            rt.cursor_position.return_value = (0, 0)
+        if interruption == "stop":
+            rt.stopped = True
+        return interruption != "input"
+
+    send = Mock(side_effect=first_tick)
+    monkeypatch.setattr("maapetit.agent.navigation.controller.send_mouse", send)
+    assert not Runtime.scroll_in_place(rt, *SCREEN_CENTER, dy=-120, steps=12)
+    send.assert_called_once()
 
 
 def test_failed_wheel_zoom_stops_before_dragging():
     run = preview_fixture()
     run.hover_grid = Mock(return_value=CENTER_GRID)
-    run.rt.scroll.return_value = False
+    run.rt.scroll_in_place.return_value = False
     with pytest.raises(PlacementError, match="拉远镜头"):
         run.prepare_camera(16, 16)
     run.rt.drag_with_preview.assert_not_called()
@@ -486,7 +530,7 @@ def test_wheel_zoom_remeasures_at_level_ten_and_centers_even_rows_on_a_grid_line
     assert len(layout_points(aligned, 16, 16, run.drag_top)) == 256
     run.hover_grid = Mock(side_effect=[CENTER_GRID, clipped, aligned])
     run.prepare_camera(16, 16)
-    run.rt.scroll.assert_called_once()
+    run.rt.scroll_in_place.assert_called_once()
     run.rt.swipe.assert_not_called()
     run.rt.hold_key.assert_called_once()
     assert run.rt.hold_key.call_args.args[0] == "forward"
