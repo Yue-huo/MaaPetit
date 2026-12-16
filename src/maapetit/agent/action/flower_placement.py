@@ -116,10 +116,12 @@ def drag_point(point: Point, drag_top: int = DRAG_TOP, drag_bottom: int = DRAG_B
     x, y = point
     y = max(drag_top, min(drag_bottom, y))
     # Move inward past either label only if reachable() confirms the same tile.
-    if over_load_meter((x, y)):
-        x = 895
-    elif over_load_meter((x, y-1)):
-        y += 1  # At 1080p a requested 70 can round back to 69 inside the meter.
+    if over_load_meter((x, y-1)):
+        # Choose the nearer edge. At 1080p y=70 can round back into the meter.
+        if HEADER_BOTTOM + 1 - y <= x - 895:
+            y = HEADER_BOTTOM + 1
+        else:
+            x = 895
     elif y < HEADER_BOTTOM and 240 <= x < 248:
         x = 248  # Allow 5 px of grid fit error at the name boundary (245).
     return max(60, min(1220, x)), y
@@ -147,7 +149,7 @@ def can_preview(point: Point, grid: Grid, drag_top: int = DRAG_TOP, drag_bottom:
     # extra clearance on smaller windows, reserve the full tolerance for
     # pointer rounding and nudge before dragging instead of probing farther.
     x, y = point
-    if drag_top == DRAG_TOP and y < drag_top and drag_top-y <= .44*grid.down[1]:
+    if drag_top == DRAG_TOP and cursor[1] == drag_top and y < drag_top and drag_top-y <= .44*grid.down[1]:
         return reachable((x, drag_top), cursor, grid)
     return reachable(point, cursor, grid)
 
@@ -198,28 +200,29 @@ def corner_indices(rows: int, cols: int) -> list[int]:
     return list(dict.fromkeys((0, cols-1, rows*cols-1, (rows-1)*cols)))
 
 
-def align_to_corners(points: list[Point], rows: int, cols: int, *, measured: bool = True) -> list[Point]:
-    """Interpolate the four measured centers to avoid accumulating pitch error."""
-    tl, tr, br, bl = points[0], points[cols-1], points[-1], points[-cols]
+def align_to_corners(points: list[Point], rows: int, cols: int, measured: dict[int, Point]) -> list[Point]:
+    """Keep the projected lattice and interpolate only the measured corner offsets."""
+    def offset(i: int) -> Point:
+        x, y = points[i]
+        u, v = measured.get(i, points[i])
+        return u-x, v-y
 
     def blend(a: tuple[float, float], b: tuple[float, float], fraction: float) -> tuple[float, float]:
         return (a[0]+(b[0]-a[0])*fraction, a[1]+(b[1]-a[1])*fraction)
 
-    top_width, bottom_width = dist(tl, tr), dist(bl, br)
-    # Foreshortening changes the spacing between rows. Use the width ratio
-    # only when all four corners were measured and the difference exceeds
-    # the two-pixel uncertainty at each corner.
-    perspective = measured and abs(top_width - bottom_width) > 8
+    # A clipped preview can reverse the apparent perspective on a narrow plot.
+    # Bilinear offsets cannot amplify the corner errors. Masked corners add zero.
+    tl, tr = offset(0), offset(cols-1)
+    bl, br = offset((rows-1)*cols), offset(rows*cols-1)
     aligned: list[Point] = []
     for row in range(rows):
         v = row / max(1, rows-1)
-        if perspective:
-            v = v * top_width / ((1-v) * bottom_width + v * top_width)
         left, right = blend(tl, bl, v), blend(tr, br, v)
         for col in range(cols):
             u = col / max(1, cols-1)
-            x, y = blend(left, right, u)
-            aligned.append((round(x), round(y)))
+            dx, dy = blend(left, right, u)
+            x, y = points[row*cols+col]
+            aligned.append((x+round(dx), y+round(dy)))
     return aligned
 
 
@@ -494,6 +497,7 @@ class FlowerPlacement:
         self.map_frame = base
         corners = [i for i in corner_indices(rows, cols) if not obstacles or not obstacles[i]]
         site: list[Point] = []
+        measured: dict[int, Point] = {}
         stacks = [s for s in self.vision.stacks(base) if s.count]
         if not stacks:
             raise PlacementError("没有可用于检查四角的花卉卡片。")
@@ -512,7 +516,7 @@ class FlowerPlacement:
                 point = site[i]
                 preview = self.preview_tile(point)
                 if preview is not None:
-                    site[i] = preview.center
+                    measured[i] = preview.center
                     if preview.blocked:
                         blocked.add(i)
                     continue
@@ -522,7 +526,7 @@ class FlowerPlacement:
                 if center is None:
                     unreadable = i
                     break
-                site[i] = center
+                measured[i] = center
                 row, col = divmod(i, cols)
                 self.log(f"第 {row+1} 行第 {col+1} 列已用两帧粗网格定位，放花前仍需确认绿框。")
             return False  # Always recall the preview before planting.
@@ -535,7 +539,7 @@ class FlowerPlacement:
         if unreadable is not None:
             row, col = divmod(unreadable, cols)
             raise PlacementError(f"第 {row+1} 行第 {col+1} 列无法确认角格位置。尚未摆放。")
-        aligned = align_to_corners(site, rows, cols, measured=len(corners) == 4)
+        aligned = align_to_corners(site, rows, cols, measured)
         return [None if i in blocked else p for i, p in enumerate(aligned)]
 
     def turn_page(self, frame, direction):
@@ -687,6 +691,13 @@ class FlowerPlacement:
         self.drag_bottom = 720 - drag_margin(self.rt.controller.resolution[1], self.rt.viewport)
         self.prepare_camera(params["rows"], params["cols"])
         sites = self.find_site(params["rows"], params["cols"], params.get("obstacles", []))
+        # Recheck the calibrated targets in memory before the first drop. A
+        # one-pixel adjustment can change which side of a HUD label is closer.
+        assert self.preview_grid is not None
+        for target in targets:
+            pos = sites[target.row * params["cols"] + target.col]
+            if pos is not None and not can_preview(pos, self.preview_grid, self.drag_top, self.drag_bottom):
+                raise PlacementError(f"{target.label}校准后无法安全拖入，请调整视角。尚未摆放。")
         self.log("定位完成，开始逐株摆放。请保持镜头不动。")
         for target in targets:
             pos = sites[target.row * params["cols"] + target.col]

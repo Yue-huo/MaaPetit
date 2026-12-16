@@ -251,6 +251,7 @@ def layout_with_inventory(monkeypatch, pages):
     run.pages = Mock(return_value=range(len(pages)))
     run.prepare_camera = Mock()
     run.find_site = Mock(return_value=[(100 + i*52, 200) for i in range(6)])
+    run.preview_grid = CENTER_GRID
     run.place = Mock()
     return run
 
@@ -376,6 +377,7 @@ def test_place_resets_heading_before_selecting_tabs_and_counting(monkeypatch, st
     run.read_inventory = Mock(side_effect=lambda frame, required: events.append(("stock", frame)))
     run.prepare_camera = Mock(side_effect=lambda *_: events.append("zoom"))
     run.find_site = Mock(return_value=[(640, 360)])
+    run.preview_grid = CENTER_GRID
     run.place = Mock()
     run.run(dict(mode="place", rows=1, cols=1, cells=["白百合"]))
     entry = ["construction"] if start == "hud" else []
@@ -1182,24 +1184,109 @@ def test_user_marked_obstacle_is_never_probed_or_planted():
     assert len(targets) == 7 and all(not obstacles[t.row*3+t.col] for t in targets)
 
 
+def zoomed_preview(center, width=40, height=40):
+    frame = np.full((720, 1280, 3), (48, 151, 71), np.uint8)
+    x, y = center
+    cv2.rectangle(frame, (x-width//2, y-height//2), (x+width//2, y+height//2), (50, 218, 109), -1)
+    return frame
+
+
+def test_clipped_corners_cannot_move_a_narrow_layout_onto_the_next_row():
+    run = preview_fixture()
+    run.drag_top, run.drag_bottom = 67, 653
+    grid = Grid((646, 345), (41.4, 0.), (0., 40.8), .0055)
+    run.locate_grid.return_value = grid
+    # Clipping changes the apparent width of this 3-column layout from
+    # 80/86 to 86/76 px. The ground still recedes towards the top.
+    run.rt.capture.side_effect = [
+        zoomed_preview((603, 70), 34, 38), zoomed_preview((689, 70), 34, 38),
+        zoomed_preview((684, 642), 34, 44), zoomed_preview((608, 642), 34, 44),
+    ]
+    site = run.find_site(15, 3, [])
+    middle = site[7*3+1]
+    assert middle == grid.center
+    assert all(action.same_tile(grid.point(i % 3 - 1, i // 3 - 7), p, grid)
+               for i, p in enumerate(site))
+    # A green preview on row 9 must never release the flower intended for row 8.
+    run.rt.capture.side_effect = lambda: zoomed_preview(grid.point(0, 1))
+    assert run.preview_tile(middle) is None
+    run.rt.capture.side_effect = lambda: zoomed_preview(grid.center)
+    assert run.preview_tile(middle) == TilePreview(grid.center)
+
+
+@pytest.mark.parametrize("missing", [(0,), (0, 14, 210, 224)])
+def test_masked_corners_keep_the_projected_middle_rows(missing):
+    run = preview_fixture()
+    run.drag_top, run.drag_bottom = 67, 653
+    grid = Grid((636, 351), (41.35, 0.), (0., 40.), .00725)
+    run.locate_grid.return_value = grid
+    points = layout_points(grid, 15, 15, 67, 653)
+    run.rt.capture.side_effect = [
+        zoomed_preview(points[i]) for i in corner_indices(15, 15) if i not in missing
+    ]
+    site = run.find_site(15, 15, [i in missing for i in range(225)])
+    assert run.rt.capture.call_count == 4 - len(missing)
+    for row in range(5, 10):
+        center = grid.point(0, row-7)
+        run.rt.capture.side_effect = [zoomed_preview(center)] * 2
+        assert run.preview_tile(site[row*15+7]) == TilePreview(center)
+
+
+def test_calibrated_corner_can_still_be_planted_below_load_meter():
+    run = preview_fixture()
+    run.drag_top, run.drag_bottom = 67, 653
+    grid = Grid((646, 345), (41.4, 0.), (0., 40.8), .0055)
+    run.locate_grid.return_value = grid
+    # The right corner projects to y=70. The real preview sits one pixel higher.
+    points = layout_points(grid, 15, 15, 67, 653)
+    assert points[14] == (925, 70)
+    run.rt.capture.side_effect = [
+        zoomed_preview((points[i][0], points[i][1]-1)) for i in corner_indices(15, 15)
+    ]
+    site = run.find_site(15, 15, [])
+    assert site[14] == (925, 69)
+    run.rt.capture.side_effect = lambda: zoomed_preview(site[14])
+    run.find_stack = Mock(return_value=stack(7))
+    run.vision.stacks.return_value = [stack(6)]
+    assert run.place(Target("白百合", 14, 0), site[14])
+    run.rt.move.assert_called_with(925, 71)
+    assert run.occupied == (925, 71)
+
+
+def test_unreachable_calibrated_target_stops_before_first_plant(monkeypatch):
+    run = layout_with_inventory(monkeypatch, [[stack(3)]])
+    run.find_site.return_value = [(640, 360), (690, 360), (996, 45)]
+    with pytest.raises(PlacementError, match="第 1 行第 3 列.*尚未摆放"):
+        run.run(dict(mode="place", rows=1, cols=3, cells=["白百合", None, "白百合"]))
+    run.place.assert_not_called()
+
+
+def test_calibration_check_ignores_empty_and_obstructed_cells(monkeypatch):
+    run = layout_with_inventory(monkeypatch, [[stack(3)]])
+    run.find_site.return_value = [(640, 360), (996, 45), (996, 45), None]
+    run.run(dict(mode="place", rows=1, cols=4, cells=["白百合", None, "白百合", "白百合"],
+                 obstacles=[False, False, True, False]))
+    run.place.assert_called_once_with(Target("白百合", 0, 0), (640, 360))
+    assert run.skipped == [Target("白百合", 3, 0)]
+
+
 def test_actual_corner_positions_correct_accumulated_pitch_error():
-    points = [(0, 0)]*9
-    points[0], points[2], points[8], points[6] = (400, 38), (500, 36), (504, 140), (400, 142)
-    calibrated = align_to_corners(points, 3, 3)
+    points = [(400+50*c, 38+50*r) for r in range(3) for c in range(3)]
+    measured = {0: (400, 38), 2: (500, 36), 8: (504, 140), 6: (400, 142)}
+    calibrated = align_to_corners(points, 3, 3, measured)
     assert calibrated[4] == (451, 89)
-    assert [calibrated[i] for i in (0, 2, 8, 6)] == [points[i] for i in (0, 2, 8, 6)]
+    assert all(calibrated[i] == p for i, p in measured.items())
 
 
 def test_1080p_corner_calibration_preserves_center_under_perspective():
     # 15 x 13, zoomed out. Linear interpolation puts the middle row 11 px too low.
-    points = [(0, 0)] * (15*13)
-    points[0], points[12], points[-1], points[-13] = (406, 70), (885, 70), (905, 641), (386, 641)
-    calibrated = align_to_corners(points, 15, 13)
+    grid = Grid((646, 345), (41.4, 0.), (0., 40.8), .0055)
+    points = layout_points(grid, 15, 13, 67, 653)
+    measured = {0: (406, 70), 12: (885, 70), 194: (905, 641), 182: (386, 641)}
+    calibrated = align_to_corners(points, 15, 13, measured)
     assert calibrated[7*13+6] == pytest.approx((646, 345), abs=2)
     assert len(set(calibrated)) == 15*13
-    for i in corner_indices(15, 13):
-        assert calibrated[i] == points[i]
-    assert align_to_corners(points, 15, 13, measured=False)[7*13+6][1] == 356
+    assert all(calibrated[i] == p for i, p in measured.items())
 
 
 @pytest.mark.parametrize("point, pointer, local", [
