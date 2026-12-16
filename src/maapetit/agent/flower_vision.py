@@ -26,10 +26,12 @@ class Grid:
     center: Point
     right: tuple[float, float]
     down: tuple[float, float]
+    perspective: float = 0.0
 
     def point(self, col: int, row: int) -> Point:
-        return (round(self.center[0] + self.right[0]*col + self.down[0]*row),
-                round(self.center[1] + self.right[1]*col + self.down[1]*row))
+        scale = 1 / (1 - self.perspective*row)
+        return (round(self.center[0] + (self.right[0]*col + self.down[0]*row)*scale),
+                round(self.center[1] + (self.right[1]*col + self.down[1]*row)*scale))
 
     @property
     def pitch(self) -> float:
@@ -58,7 +60,8 @@ def _intersections(red):
 def _step(deltas, axis, scale):
     along, across = deltas[:, :, axis], deltas[:, :, 1-axis]
     lengths = np.hypot(along, across)
-    ok = (along > 0) & (abs(across) < along*.74) & (lengths > 38*scale) & (lengths < 91)
+    # The far edge of a zoomed-out 1080p map has 37–38 px between coarse rows.
+    ok = (along > 0) & (abs(across) < along*.74) & (lengths > 36*scale) & (lengths < 91)
     nearest = np.argmin(np.where(ok, lengths, np.inf), axis=1)
     vectors = deltas[np.arange(len(deltas)), nearest][ok.any(axis=1)]
     if len(vectors) < 4:
@@ -101,10 +104,18 @@ def grid_near(frame, cursor: Point, vertical_scale=1.0, horizontal_scale=1.0) ->
     # At a junction all four neighboring centers are valid lattice anchors.
     # Landing on a particular tile is checked separately by its preview box.
     offset = (cursor-fit[2]) @ np.linalg.inv(basis)
-    center = (np.floor(offset)+.5) @ basis + fit[2]
+    tile = np.floor(offset)+.5
+    center = tile @ basis + fit[2]
+    # Even the overhead view foreshortens distant rows. Estimate the vertical
+    # perspective from the same inliers; small local patches still use the affine fit.
+    perspective = 0.
+    if np.ptp(offsets[keep, 1]) >= 4:
+        warp, _ = cv2.findHomography(offsets[keep] - tile, points[keep])
+        if warp is not None and 0 < -warp[2, 1] < .01:
+            perspective = float(-warp[2, 1])
     return Grid((round(float(center[0])), round(float(center[1]))),
                 (float(basis[0, 0]), float(basis[0, 1])),
-                (float(basis[1, 0]), float(basis[1, 1])))
+                (float(basis[1, 0]), float(basis[1, 1])), perspective)
 
 
 def camera_moved(before, current) -> bool:
@@ -182,8 +193,12 @@ def preview_center(frame, expected: Point, grid: Grid, *, blocked=False) -> Poin
         # The bottom is shaded and the outline can blend with yellow ground markings.
         # The inventory gradient remains at the bottom even with the bar hidden.
         green = (10*b <= 3*g) & (r <= g) & (5*r >= 2*g)
-        mask = green & (g >= (104 if at_bottom else 128))
+        mask = green & (g >= 128)
     center = None if blocked and mask.sum() < .4*width*height else _preview_span(mask, width, height, left, top)
+    if center is None and at_bottom and not blocked:
+        # Only relax the threshold if the bright outline is incomplete. Otherwise
+        # shaded grass around a small preview can merge into the square.
+        center = _preview_span(green & (g >= 104), width, height, left, top)
     # A yellow patch above the top row can pull the measured outline up
     # even when its overall span looks plausible. Recheck on the local grid.
     if center and not (y < 100 and abs(center[1]-y) > .20*height):

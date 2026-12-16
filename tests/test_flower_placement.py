@@ -110,11 +110,11 @@ def test_page_turn_never_drags_indicator_when_cards_are_missing():
     run.rt.swipe.assert_not_called()
 
 
-@pytest.mark.parametrize(("rows", "cols"), [(17, 9), (9, 17), (17, 17)])
+@pytest.mark.parametrize(("rows", "cols"), [(16, 9), (9, 16), (16, 16)])
 def test_oversized_layout_stops_before_game_capture_or_input(monkeypatch, rows, cols):
     monkeypatch.setattr(action, "sys", SimpleNamespace(platform="win32"))
     rt = Mock(stopped=False)
-    with pytest.raises(PlacementError, match=f"{rows}×{cols}.*16×16"):
+    with pytest.raises(PlacementError, match=f"{rows}×{cols}.*15×15"):
         FlowerPlacement(rt).run(dict(mode="place", rows=rows, cols=cols, cells=["白百合"] * (rows*cols)))
     assert not rt.method_calls
 
@@ -178,6 +178,27 @@ def test_pointer_on_a_coarse_junction_still_locates_the_grid():
     assert grid.pitch == pytest.approx(52, abs=1)
     assert abs(grid.center[0]-666) == pytest.approx(26, abs=1)
     assert abs(grid.center[1]-334) == pytest.approx(26, abs=1)
+
+
+def test_1080p_far_corner_grid_has_shorter_rows_than_the_center():
+    frame = lattice(40, 0, .94, radius=4)
+    frame = cv2.warpAffine(frame, np.float64([[1, 0, 406-640], [0, 1, 70-360]]), (1280, 720))
+    grid = grid_near(frame, (397, 59))
+    assert grid is not None and grid.center == pytest.approx((406, 70), abs=1)
+    assert grid.down[1] == pytest.approx(37.6, abs=.5)
+
+
+def test_1080p_projects_the_outer_rows_from_a_foreshortened_grid(monkeypatch):
+    # Geometry measured with the 15 x 13 layout, zoomed out on a 1080p map.
+    cols, rows = np.meshgrid(np.arange(-3.5, 4), np.arange(-3.5, 4))
+    factor = 1 / (1 - .0055*rows)
+    points = np.column_stack(((41.4*cols*factor).ravel(), (40.8*rows*factor).ravel()))
+    monkeypatch.setattr("maapetit.agent.flower_vision._intersections", lambda _: np.rint(points + 210).astype(int))
+    grid = grid_near(np.zeros((720, 1280, 3), np.uint8), (646, 345))
+    assert grid is not None
+    assert grid.point(-6, -7) == pytest.approx((406, 70), abs=3)
+    assert grid.point(6, 7) == pytest.approx((905, 641), abs=3)
+    assert len(layout_points(grid, 15, 13, 67, 653)) == 195
 
 
 def test_preview_half_step_cannot_replace_the_coarse_grid():
@@ -457,7 +478,7 @@ def test_failed_wheel_zoom_stops_before_dragging():
     run.hover_grid = Mock(return_value=CENTER_GRID)
     run.rt.scroll_in_place.return_value = False
     with pytest.raises(PlacementError, match="拉远镜头"):
-        run.prepare_camera(16, 16)
+        run.prepare_camera(15, 15)
     run.rt.drag_with_preview.assert_not_called()
     run.rt.hold_key.assert_not_called()
 
@@ -524,12 +545,12 @@ def test_zoom_change_discards_the_old_grid_before_alignment():
 def test_wheel_zoom_remeasures_at_level_ten_and_centers_even_rows_on_a_grid_line():
     run = preview_fixture()
     run.drag_top = 70
-    clipped = Grid((638, 330), (40.46, 0.), (0., 40.33))
-    aligned = Grid((638, 350), clipped.right, clipped.down)
-    assert not layout_points(clipped, 16, 16, run.drag_top)
-    assert len(layout_points(aligned, 16, 16, run.drag_top)) == 256
+    clipped = Grid((638, 327), (46.5, 0.), (0., 46.5))
+    aligned = Grid((638, 347), clipped.right, clipped.down)
+    assert not layout_points(clipped, 14, 15, run.drag_top)
+    assert len(layout_points(aligned, 14, 15, run.drag_top)) == 210
     run.hover_grid = Mock(side_effect=[CENTER_GRID, clipped, aligned])
-    run.prepare_camera(16, 16)
+    run.prepare_camera(14, 15)
     run.rt.scroll_in_place.assert_called_once()
     run.rt.swipe.assert_not_called()
     run.rt.hold_key.assert_called_once()
@@ -787,7 +808,7 @@ def test_native_16_10_probes_below_the_load_meter_in_the_same_column(size):
     site = run.find_site(13, 13, [])
     assert len(set(site)) == 169 and site[12] == corners[1]
     moves = [m.args for m in run.rt.move.call_args_list[-4:]]
-    assert moves == [(282, 70), (984, 70), (984, 670), (282, 670)]
+    assert moves == [(282, 70), (984, 71), (984, 670), (282, 670)]
     for point in points:
         cursor = action.drag_point(point, run.drag_top)
         mapped = viewport.to_reference(*viewport.to_capture(*cursor))
@@ -943,6 +964,18 @@ def test_bottom_shading_needs_a_filled_preview_on_the_local_grid(color, blocked)
     assert preview_center(frame, expected, grid, blocked=blocked) is None
 
 
+def test_1080p_bottom_preview_uses_the_bright_outline_before_shaded_grass():
+    # A dim strip of grass next to the bottom right preview also passes the
+    # lower threshold. The four bright edges still identify the correct cell.
+    frame = np.full((720, 1280, 3), (28, 104, 55), np.uint8)
+    grid = Grid((646, 345), (41.4, 0.), (0., 40.8))
+    expected = (895, 630)
+    assert preview_center(frame, expected, grid) is None
+    cv2.rectangle(frame, (885, 621), (925, 661), (22, 146, 84), 2)
+    assert preview_center(frame, expected, grid) == (905, 641)
+    assert preview_center(frame, (854, 630), grid) is None
+
+
 def test_shaded_lily_needs_a_visible_bottom_edge_and_three_strong_edges():
     grid = Grid((875, 685), (52., 0.), (0., 52.))
     frame = np.zeros((720, 1280, 3), np.uint8)
@@ -1015,13 +1048,18 @@ def test_full_width_zoomed_out_placement_stays_in_bounds(monkeypatch, width, hei
     monkeypatch.setattr(action, "vision_for", lambda *_: run.vision)
     run.open_flowers = Mock()
     run.read_inventory = Mock()
-    # Full zoom-out at 1440p. Native 16:10 compresses the y axis relative to x.
-    grid = Grid((638, 343), (40.46 / viewport.vertical_scale, -.05), (.06, 40.33))
+    # Full zoom-out at 1080p. Native 16:10 compresses the y axis relative to x.
+    grid = Grid((636, 352), (41.7 / viewport.vertical_scale, -.05), (.06, 41.7))
     run.hover_grid = Mock(return_value=grid)
     run.locate_grid.return_value = grid
-    points = layout_points(grid, 16, 16, action.HEADER_BOTTOM)
-    assert len(set(points)) == 256
-    corners = [points[i] for i in corner_indices(16, 16)]
+    top = action.drag_top_limit(height, viewport)
+    bottom = 720 - action.drag_margin(height, viewport)
+    points = layout_points(grid, 15, 15, top, bottom)
+    if (width, height) == (1920, 1080):
+        # Keep the rightmost column clear of the load meter on the 1080p map.
+        assert points[14][0] < 900
+    assert len(set(points)) == 225
+    corners = [points[i] for i in corner_indices(15, 15)]
 
     def green(p):
         x, y = p
@@ -1032,13 +1070,16 @@ def test_full_width_zoomed_out_placement_stays_in_bounds(monkeypatch, width, hei
 
     rt.capture.side_effect = [green(SCREEN_CENTER), *(green(p) for p in corners)]
     run.place = Mock(return_value=True)
-    run.run(dict(mode="place", rows=16, cols=16, cells=["白百合"] + [None]*254 + ["白百合"]))
+    run.run(dict(mode="place", rows=15, cols=15, cells=["白百合"] + [None]*223 + ["白百合"]))
     assert [call.args[1] for call in run.place.call_args_list] == [points[0], points[-1]]
-    assert [c.args for c in rt.move.call_args_list[-4:]] == [drag_point(p, run.drag_top) for p in corners]
+    assert run.drag_bottom == {1080: 653, 1200: 660, 1440: 670, 1600: 670}[height]
+    assert [c.args for c in rt.move.call_args_list[-4:]] == [
+        drag_point(p, run.drag_top, run.drag_bottom) for p in corners
+    ]
     for point in points:
-        cursor = drag_point(point, run.drag_top)
+        cursor = drag_point(point, run.drag_top, run.drag_bottom)
         assert cursor[1] * height / 720 >= 100
-        assert cursor[1] <= action.DRAG_BOTTOM
+        assert (720-cursor[1]) * height / 720 >= 100
         assert action.reachable(point, viewport.to_reference(*viewport.to_capture(*cursor)), grid)
 
 
@@ -1147,6 +1188,35 @@ def test_actual_corner_positions_correct_accumulated_pitch_error():
     calibrated = align_to_corners(points, 3, 3)
     assert calibrated[4] == (451, 89)
     assert [calibrated[i] for i in (0, 2, 8, 6)] == [points[i] for i in (0, 2, 8, 6)]
+
+
+def test_1080p_corner_calibration_preserves_center_under_perspective():
+    # 15 x 13, zoomed out. Linear interpolation puts the middle row 11 px too low.
+    points = [(0, 0)] * (15*13)
+    points[0], points[12], points[-1], points[-13] = (406, 70), (885, 70), (905, 641), (386, 641)
+    calibrated = align_to_corners(points, 15, 13)
+    assert calibrated[7*13+6] == pytest.approx((646, 345), abs=2)
+    assert len(set(calibrated)) == 15*13
+    for i in corner_indices(15, 13):
+        assert calibrated[i] == points[i]
+    assert align_to_corners(points, 15, 13, measured=False)[7*13+6][1] == 356
+
+
+@pytest.mark.parametrize("point, pointer, local", [
+    ((397, 59), (397, 67), (405, 70)),
+    ((895, 630), (895, 629), (904, 641)),
+])
+def test_1080p_corner_drift_needs_two_consistent_local_readings(point, pointer, local):
+    run = preview_fixture()
+    run.drag_top = 67
+    run.preview_grid = Grid((646, 345), (41.4, 0.), (0., 40.8))
+    run.held_frame = Mock(return_value=(None, pointer))
+    run.grid = Mock(return_value=Grid(local, (40., 0.), (0., 38.)))
+    assert run.measure_covered_corner(point) == local
+    assert run.held_frame.call_count == 2
+    run.grid.return_value = Grid((point[0]+21, point[1]), (40., 0.), (0., 38.))
+    assert run.measure_covered_corner(point) is None
+    run.rt.drag_with_preview.assert_not_called()
 
 
 def test_failed_corner_stops_without_trying_another_area():
@@ -1372,7 +1442,7 @@ def test_missing_space_or_failed_recall_never_starts_placement():
     run = preview_fixture()
     run.preview_tile = Mock()
     with pytest.raises(PlacementError, match="拖花后.*尚未摆放"):
-        run.find_site(16, 13, [])
+        run.find_site(15, 13, [])
     run.rt.drag_with_preview.assert_called_once()
     run.preview_tile.assert_not_called()
     assert run.vision.stacks.call_count == 2

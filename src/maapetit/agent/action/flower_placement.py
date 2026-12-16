@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from math import ceil, dist, remainder
 import sys
 
@@ -91,33 +91,44 @@ def parse_targets(params, names) -> list[Target]:
     return targets
 
 
-MAX_PLACEMENT_SIDE = 16
+MAX_PLACEMENT_SIDE = 15
 DRAG_TOP = 50
 DRAG_BOTTOM = 670
 SCREEN_CENTER = (640, 360)  # The inventory and toolbar disappear while dragging.
 MAP_CENTER = (640, 256)  # Between the construction toolbar and inventory, in 1280×720.
 
 
-def drag_top_limit(client_height: int, viewport: GameViewport = REFERENCE_VIEWPORT) -> int:
-    # 50 reference pixels gave 100 client pixels at 1440p but only 75 at
-    # 1080p, where dragging can scroll the map. Keep the larger clearance.
+def drag_margin(client_height: int, viewport: GameViewport = REFERENCE_VIEWPORT) -> int:
+    # At 1080p the old 50 px margin only clears 75 client pixels. Both edges pan.
     height = round(client_height * viewport.height / viewport.frame_size[1])
+    return max(DRAG_TOP, ceil(100 * 720 / (height or 1080)))
+
+
+def drag_top_limit(client_height: int, viewport: GameViewport = REFERENCE_VIEWPORT) -> int:
     # At native 16:10, wide layouts can span the load meter. Pass below it
     # within the same tile. A letterboxed viewport still has 16:9 geometry.
     top = HEADER_BOTTOM if viewport.detected_profile == DisplayProfile.FULLSCREEN else DRAG_TOP
-    return max(top, ceil(100 * 720 / (height or 1080)))
+    return max(top, drag_margin(client_height, viewport))
 
 
-def drag_point(point: Point, drag_top: int = DRAG_TOP) -> Point:
+def drag_point(point: Point, drag_top: int = DRAG_TOP, drag_bottom: int = DRAG_BOTTOM) -> Point:
     """Keep a held flower away from the camera scroll zones in 1280×720."""
     x, y = point
-    y = max(drag_top, min(DRAG_BOTTOM, y))
+    y = max(drag_top, min(drag_bottom, y))
     # Move inward past either label only if reachable() confirms the same tile.
     if over_load_meter((x, y)):
         x = 895
+    elif over_load_meter((x, y-1)):
+        y += 1  # At 1080p a requested 70 can round back to 69 inside the meter.
     elif y < HEADER_BOTTOM and 240 <= x < 248:
         x = 248  # Allow 5 px of grid fit error at the name boundary (245).
     return max(60, min(1220, x)), y
+
+
+def same_tile(center: Point, point: Point, grid: Grid) -> bool:
+    # Leave room for cursor rounding and slight perspective at the map edges.
+    return (abs(center[0]-point[0]) <= .38*grid.right[0]
+            and abs(center[1]-point[1]) <= .38*grid.down[1])
 
 
 def reachable(center: Point, pointer: Point, grid: Grid) -> bool:
@@ -127,13 +138,11 @@ def reachable(center: Point, pointer: Point, grid: Grid) -> bool:
     shortcuts = x < 120 and y < 130
     if name or shortcuts or over_load_meter(pointer):
         return False
-    # Leave room for cursor rounding and slight perspective at the map edges.
-    return (abs(center[0]-pointer[0]) <= .38*grid.right[0]
-            and abs(center[1]-pointer[1]) <= .38*grid.down[1])
+    return same_tile(center, pointer, grid)
 
 
-def can_preview(point: Point, grid: Grid, drag_top: int = DRAG_TOP) -> bool:
-    cursor = drag_point(point, drag_top)
+def can_preview(point: Point, grid: Grid, drag_top: int = DRAG_TOP, drag_bottom: int = DRAG_BOTTOM) -> bool:
+    cursor = drag_point(point, drag_top, drag_bottom)
     # The central pitch can overestimate the distance to the top row. With
     # extra clearance on smaller windows, reserve the full tolerance for
     # pointer rounding and nudge before dragging instead of probing farther.
@@ -149,7 +158,7 @@ def clear_of_controls(point: Point, pitch: float) -> bool:
     return 45 <= x <= 1160 and top <= y <= 488
 
 
-def layout_points(grid: Grid, rows: int, cols: int, drag_top: int = DRAG_TOP) -> list[Point]:
+def layout_points(grid: Grid, rows: int, cols: int, drag_top: int = DRAG_TOP, drag_bottom: int = DRAG_BOTTOM) -> list[Point]:
     """Fit the layout as close as possible to the center of the drag view."""
     pitch = grid.pitch
     radius = ceil(1280 / min(pitch, grid.down[1]))
@@ -158,7 +167,7 @@ def layout_points(grid: Grid, rows: int, cols: int, drag_top: int = DRAG_TOP) ->
     for row in range(-radius, radius + 1):
         for col in range(-radius, radius + 1):
             x, y = grid.point(col, row)
-            if not can_preview((x, y), grid, drag_top):
+            if not can_preview((x, y), grid, drag_top, drag_bottom):
                 continue
             if margin <= y < 720-margin:
                 visible[col, row] = (x, y)
@@ -189,16 +198,23 @@ def corner_indices(rows: int, cols: int) -> list[int]:
     return list(dict.fromkeys((0, cols-1, rows*cols-1, (rows-1)*cols)))
 
 
-def align_to_corners(points: list[Point], rows: int, cols: int) -> list[Point]:
+def align_to_corners(points: list[Point], rows: int, cols: int, *, measured: bool = True) -> list[Point]:
     """Interpolate the four measured centers to avoid accumulating pitch error."""
     tl, tr, br, bl = points[0], points[cols-1], points[-1], points[-cols]
 
     def blend(a: tuple[float, float], b: tuple[float, float], fraction: float) -> tuple[float, float]:
         return (a[0]+(b[0]-a[0])*fraction, a[1]+(b[1]-a[1])*fraction)
 
+    top_width, bottom_width = dist(tl, tr), dist(bl, br)
+    # Foreshortening changes the spacing between rows. Use the width ratio
+    # only when all four corners were measured and the difference exceeds
+    # the two-pixel uncertainty at each corner.
+    perspective = measured and abs(top_width - bottom_width) > 8
     aligned: list[Point] = []
     for row in range(rows):
         v = row / max(1, rows-1)
+        if perspective:
+            v = v * top_width / ((1-v) * bottom_width + v * top_width)
         left, right = blend(tl, bl, v), blend(tr, br, v)
         for col in range(cols):
             u = col / max(1, cols-1)
@@ -214,6 +230,7 @@ class FlowerPlacement:
         self.skipped: list[Target] = []
         self.preview_grid: Grid | None = None
         self.drag_top = DRAG_TOP
+        self.drag_bottom = DRAG_BOTTOM
         self.occupied: Point | None = None
         self.map_frame = None
 
@@ -272,15 +289,19 @@ class FlowerPlacement:
         # A junction at screen center splits the spare row across both edges.
         # Key movement accelerates. Recheck between short taps, before dragging.
         for attempt in range(2):
-            if not grid or layout_points(grid, rows, cols, self.drag_top):
+            if not grid or layout_points(grid, rows, cols, self.drag_top, self.drag_bottom):
                 return
             x, y = grid.center
             # An even number of rows centers on a grid line, an odd number on a tile.
-            middle = (self.drag_top + DRAG_BOTTOM) / 2
+            middle = (self.drag_top + self.drag_bottom) / 2
             phase = grid.down[1] / 2 if rows % 2 == 0 else 0
             shift = round(remainder(middle - y - phase, grid.down[1]))
-            centered = Grid((x, y + shift), grid.right, grid.down)
-            if not shift or not layout_points(centered, rows, cols, self.drag_top):
+            if grid.perspective:
+                first = round((middle-y)/grid.down[1] - (rows-1)/2)
+                edges = (grid.point(0, first)[1], grid.point(0, first+rows-1)[1])
+                shift = round(middle - sum(edges)/2)
+            centered = replace(grid, center=(x, y + shift))
+            if not shift or not layout_points(centered, rows, cols, self.drag_top, self.drag_bottom):
                 return
             self.log("正在微调镜头，让上下边缘的格子完整显示。")
             duration = .065
@@ -396,8 +417,8 @@ class FlowerPlacement:
 
     def preview_tile(self, point: Point) -> TilePreview | None:
         assert self.preview_grid is not None
-        cursor = drag_point(point, self.drag_top)
-        if not can_preview(point, self.preview_grid, self.drag_top):
+        cursor = drag_point(point, self.drag_top, self.drag_bottom)
+        if not can_preview(point, self.preview_grid, self.drag_top, self.drag_bottom):
             return None
         self.move(cursor, .2)
         # Give the shaded bottom row one more frame, still holding the same flower.
@@ -420,7 +441,7 @@ class FlowerPlacement:
     def measure_covered_corner(self, point: Point) -> Point | None:
         """Measure position only. A grid must never authorize a drop."""
         assert self.preview_grid is not None
-        cursor = drag_point(point, self.drag_top)
+        cursor = drag_point(point, self.drag_top, self.drag_bottom)
         centers: list[Point] = []
         for _ in range(2):
             self.rt.sleep(.10)
@@ -432,7 +453,7 @@ class FlowerPlacement:
             if abs(local.pitch-self.preview_grid.pitch) > .10*self.preview_grid.pitch:
                 self.log(f"角格 {point} 的格距 {local.pitch:.1f} 与中央格距 {self.preview_grid.pitch:.1f} 不符。")
                 return None
-            if (dist(local.center, point) > .20*self.preview_grid.pitch
+            if (not same_tile(local.center, point, self.preview_grid)
                     or not reachable(local.center, pointer, self.preview_grid)):
                 self.log(f"角格 {point} 与局部格心 {local.center} 或鼠标 {pointer} 未对齐。")
                 return None
@@ -484,7 +505,7 @@ class FlowerPlacement:
             nonlocal unreadable
             self.lift(source)
             self.preview_grid = self.locate_grid()
-            site.extend(layout_points(self.preview_grid, rows, cols, self.drag_top))
+            site.extend(layout_points(self.preview_grid, rows, cols, self.drag_top, self.drag_bottom))
             if not site:
                 return False
             for i in corners:
@@ -514,7 +535,7 @@ class FlowerPlacement:
         if unreadable is not None:
             row, col = divmod(unreadable, cols)
             raise PlacementError(f"第 {row+1} 行第 {col+1} 列无法确认角格位置。尚未摆放。")
-        aligned = align_to_corners(site, rows, cols)
+        aligned = align_to_corners(site, rows, cols, measured=len(corners) == 4)
         return [None if i in blocked else p for i, p in enumerate(aligned)]
 
     def turn_page(self, frame, direction):
@@ -622,7 +643,7 @@ class FlowerPlacement:
             # case the live green outline and a one-unit decrease must agree.
             visible = covered or drop_visible(base, after, center)
             if visible and source.count and count == source.count-1:
-                self.occupied = drag_point(center, self.drag_top)
+                self.occupied = drag_point(center, self.drag_top, self.drag_bottom)
                 self.placed += 1
                 self.log(f"已摆放 {self.placed} 株，{target.label}放入{target.name}。")
                 return True
@@ -663,10 +684,7 @@ class FlowerPlacement:
         self.read_inventory(flowers, required)
         self.log("整阵库存充足。")
         self.drag_top = drag_top_limit(self.rt.controller.resolution[1], self.rt.viewport)
-        if params["cols"] == MAX_PLACEMENT_SIDE:
-            # For a full-width layout, pass below the load meter instead of
-            # shifting the whole planting area several columns to the left.
-            self.drag_top = max(self.drag_top, HEADER_BOTTOM)
+        self.drag_bottom = 720 - drag_margin(self.rt.controller.resolution[1], self.rt.viewport)
         self.prepare_camera(params["rows"], params["cols"])
         sites = self.find_site(params["rows"], params["cols"], params.get("obstacles", []))
         self.log("定位完成，开始逐株摆放。请保持镜头不动。")
