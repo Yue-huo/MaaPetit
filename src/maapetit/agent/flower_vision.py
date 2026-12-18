@@ -330,6 +330,23 @@ class FlowerVision:
         bars = [(x, x+w) for x, _, w, h in _rects(mask) if w > 60 and 5 <= h <= 15]
         return max(bars, key=lambda bar: bar[1]-bar[0], default=None)
 
+    def card_shift(self, before, after, direction: int) -> int | None:
+        """Track overlapping flower artwork. Positive means movement in the requested direction."""
+        # A long swipe can leave just one card in common. Match the edge cards
+        # separately so a clipped or obscured neighbor cannot spoil that match.
+        cards = sorted(self.card_boxes(before), reverse=direction > 0)
+        band = slice(720-round(92*self.sy), 720-round(56*self.sy))
+        best, shift = .90, None
+        for x, _, w, _ in cards[:3]:
+            artwork = before[band, x+4:x+w-4]
+            if cv2.meanStdDev(artwork)[1].max() < 4:
+                continue
+            scores = cv2.matchTemplate(after[band], artwork, cv2.TM_CCOEFF_NORMED)
+            _, score, _, (found, _) = cv2.minMaxLoc(scores)
+            if score >= best:
+                best, shift = score, (x+4-found)*direction
+        return shift
+
     def card_boxes(self, frame) -> list[tuple[int, int, int, int]]:
         """Full cards only, including flowers whose name or count is unreadable."""
         mask = _mask(frame[594:], (64, 73, 80), (86, 94, 102))

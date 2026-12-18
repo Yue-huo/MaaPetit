@@ -66,11 +66,15 @@ def test_stock_ending_in_narrow_one_on_wide_card():
     assert vision._count(tile) == 31
 
 
-def inventory_page(left, *, sy=1., cards=True):
+def inventory_page(left, *, sy=1., cards=True, offset=0):
     frame = np.zeros((720, 1280, 3), np.uint8)
     if cards:
-        for x in (203, 985):
+        for index in range(28):
+            x = 29 + index*87 - offset
+            if not 0 <= x <= 1200:
+                continue
             frame[610:690, x:x+80] = (75, 83, 90)
+            cv2.putText(frame, str(index), (x+12, 655), cv2.FONT_HERSHEY_SIMPLEX, 1, (230, 190, 85), 3)
     frame[699:709, left:left+630] = (120, 134, 140)
     # Text touching the right end of the bar must not change its measured height.
     frame[707:716, 1200:1205] = (120, 134, 140)
@@ -80,46 +84,151 @@ def inventory_page(left, *, sy=1., cards=True):
     return frame
 
 
-@pytest.mark.parametrize("sy", [1., .9])
-def test_page_progress_only_informs_horizontal_left_mouse_drags_on_cards(sy):
-    rt = Mock(stopped=False)
-    run = FlowerPlacement(rt)
+def inventory_runner(sy=1.):
+    run = FlowerPlacement(Mock(stopped=False))
     run.vision = FlowerVision(sy)
     run.check_bar = Mock()
-    first, last = inventory_page(35, sy=sy), inventory_page(615, sy=sy)
+    return run
+
+
+def scan_runner(monkeypatch):
+    save = Mock()
+    monkeypatch.setattr(action, "write_json", save)
+    return inventory_runner(), save
+
+
+@pytest.mark.parametrize("sy", [1., .9])
+def test_page_progress_only_informs_horizontal_left_mouse_drags_on_cards(sy):
+    run = inventory_runner(sy)
+    rt = run.rt
+    first, last = inventory_page(35, sy=sy), inventory_page(615, sy=sy, offset=783)
     assert run.vision.page_progress(last) == (615, 1245)
-    run.park = Mock(side_effect=[last, first])
+    rt.capture.side_effect = [last, last, first, first]
     assert run.turn_page(first, -1) is None
     assert run.turn_page(first, 1) is last
     assert run.turn_page(last, 1) is None
     assert run.turn_page(last, -1) is first
     assert rt.swipe.call_count == 2
-    for call, start, end in zip(rt.swipe.call_args_list, [1025, 243], [240, 1040]):
+    for call, start, end in zip(rt.swipe.call_args_list, [1026, 243], [240, 1040]):
         x, y, tx, ty = call.args
         assert (x, tx) == (start, end)
         assert y == ty == 720 - round(70*sy)
         assert call.kwargs["contact"] == 0
 
 
-def test_failed_page_turn_does_not_sync_partial_counts(monkeypatch):
-    save = Mock()
-    monkeypatch.setattr(action, "write_json", save)
-    run = FlowerPlacement(Mock(stopped=False))
-    run.vision = FlowerVision()
-    run.check_bar = Mock()
-    run.vision.stacks = Mock(return_value=[stack(6)])
+def test_page_turn_waits_for_the_bar_and_overlapping_cards_to_settle():
+    run = inventory_runner()
     first = inventory_page(35)
-    run.park = Mock(return_value=first)
-    with pytest.raises(PlacementError, match="进度变化"):
-        run.scan(first, "scan")
-    save.assert_not_called()
+    missing_bar = first.copy()
+    missing_bar[695:] = 0
+    moving = inventory_page(240, offset=400)
+    last = inventory_page(615, offset=783)
+    run.rt.capture.side_effect = [missing_bar, moving, last, last]
+    assert run.turn_page(first, 1) is last
     run.rt.swipe.assert_called_once()
 
 
+def test_missing_bar_after_a_drag_is_not_a_single_page_inventory():
+    run = inventory_runner()
+    no_bar = inventory_page(35)
+    no_bar[695:] = 0
+    assert run.turn_page(no_bar, 1) is None
+    run.rt.swipe.assert_not_called()
+    run.rt.capture.return_value = no_bar
+    with pytest.raises(PlacementError, match="翻页"):
+        run.turn_page(inventory_page(35), 1)
+    run.rt.swipe.assert_called_once()
+
+
+def test_page_turn_with_only_one_overlapping_card_in_either_direction():
+    vision = FlowerVision()
+    first = inventory_page(35)
+    last = inventory_page(615, offset=13*87)
+    assert vision.card_shift(first, last, 1) == 13*87
+    assert vision.card_shift(last, first, -1) == 13*87
+
+
+def test_small_progress_change_needs_confirmed_card_motion():
+    run = inventory_runner()
+    last = inventory_page(610, offset=10)
+    run.rt.capture.return_value = last
+    assert run.turn_page(inventory_page(608), 1) is last
+    run.rt.swipe.assert_called_once()
+
+
+@pytest.mark.parametrize("direction", [-1, 1])
+def test_stalled_page_retries_on_different_cards_and_slows_down(direction):
+    run = inventory_runner(.9)
+    first = inventory_page(35, sy=.9)
+    last = inventory_page(615, sy=.9, offset=783)
+    if direction < 0:
+        first, last = last, first
+    run.rt.capture.side_effect = lambda: last if run.rt.swipe.call_count == 3 else first
+    assert run.turn_page(first, direction) is last
+    calls = run.rt.swipe.call_args_list
+    assert len(calls) == len({c.args[0] for c in calls}) == 3
+    assert calls[0].kwargs["duration_ms"] < calls[1].kwargs["duration_ms"] < calls[2].kwargs["duration_ms"]
+    centers = {(x+w//2, y+h//2) for x, y, w, h in run.vision.card_boxes(first)}
+    for call in calls:
+        x, y, tx, ty = call.args
+        assert (x, y) in centers and y == ty
+        assert (x-tx)*direction >= 400 and call.kwargs["contact"] == 0
+
+
+@pytest.mark.parametrize(("left", "offset"), [(35, 783), (615, 0), (36, 0), (35, -87)])
+def test_conflicting_page_evidence_never_triggers_another_drag(left, offset):
+    run = inventory_runner()
+    run.rt.capture.return_value = inventory_page(left, offset=offset)
+    with pytest.raises(PlacementError, match="翻页"):
+        run.turn_page(inventory_page(35), 1)
+    run.rt.swipe.assert_called_once()
+
+
+def test_failed_page_turn_does_not_sync_partial_counts(monkeypatch):
+    run, save = scan_runner(monkeypatch)
+    run.vision.stacks = Mock(return_value=[stack(6)])
+    first = inventory_page(35)
+    run.rt.capture.return_value = first
+    with pytest.raises(PlacementError, match="进度变化"):
+        run.scan(first, "scan")
+    save.assert_not_called()
+    assert run.rt.swipe.call_count == 3
+
+
+def test_recovered_page_is_counted_once_despite_obscured_neighbor(monkeypatch):
+    run, save = scan_runner(monkeypatch)
+    first, last = inventory_page(35), inventory_page(615, offset=783)
+    first[610:690, 1073:1153] = 0
+    run.vision.stacks = Mock(side_effect=[[stack(6)], [stack(6), stack(3, False)]])
+    run.rt.capture.side_effect = lambda: first if run.rt.swipe.call_count == 1 else last
+    run.scan(first, "scan")
+    assert run.rt.swipe.call_count == 2
+    save.assert_called_once()
+    assert save.call_args.args[1] == {"id": "scan", "counts": {"白百合": 9}}
+
+
+def test_stopped_during_page_check_never_retries_or_writes(monkeypatch):
+    run, save = scan_runner(monkeypatch)
+    first = inventory_page(35)
+    run.rt.capture.side_effect = [first, TaskStopped("stop")]
+    with pytest.raises(TaskStopped):
+        run.scan(first, "scan")
+    run.rt.swipe.assert_called_once()
+    save.assert_not_called()
+
+
+def test_page_limit_cannot_finish_a_partial_scan(monkeypatch):
+    run, save = scan_runner(monkeypatch)
+    run.vision.stacks = Mock(return_value=[stack(6)])
+    middle = inventory_page(240)
+    run.turn_page = Mock(return_value=middle)
+    with pytest.raises(PlacementError, match="边界"):
+        run.scan(middle, "scan")
+    save.assert_not_called()
+
+
 def test_page_turn_never_drags_indicator_when_cards_are_missing():
-    run = FlowerPlacement(Mock(stopped=False))
-    run.vision = FlowerVision()
-    run.check_bar = Mock()
+    run = inventory_runner()
     with pytest.raises(PlacementError, match="花卡"):
         run.turn_page(inventory_page(35, cards=False), 1)
     run.rt.swipe.assert_not_called()
