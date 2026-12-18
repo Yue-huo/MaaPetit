@@ -403,6 +403,17 @@ def test_pale_ground_recovers_faint_diamonds_but_not_plain_crossings(sy):
     assert grid_near(pale(0), SCREEN_CENTER, sy) is None
 
 
+@pytest.mark.parametrize("step_y", [40, 36])
+def test_pale_ground_rejects_uniform_thick_crossings(step_y):
+    frame = np.full((720, 1280, 3), (159, 162, 166), np.uint8)
+    color = (196, 193, 190)
+    for i in range(-4, 6):
+        x, y = 620 + 40*i, 360 - step_y//2 + step_y*i
+        cv2.line(frame, (x, 150), (x, 570), color, 3)
+        cv2.line(frame, (430, y), (850, y), color, 3)
+    assert grid_near(frame, SCREEN_CENTER, step_y/40) is None
+
+
 @pytest.mark.parametrize("sy", [1., .9])
 def test_warm_soil_grid_with_low_red_contrast_needs_real_diamonds(sy):
     # Soil and the overlay have similar red values. The other channels
@@ -1205,6 +1216,27 @@ def test_pale_ground_preview_does_not_accept_yellow_marks_or_grass():
     frame = np.full((720, 1280, 3), (160, 165, 168), np.uint8)
     cv2.rectangle(frame, (615, 335), (665, 385), (94, 225, 222), 2)
     assert preview_center(frame, point, grid) is None
+
+
+@pytest.mark.parametrize("shape", ["circle", "striped_circle", "solid_square", "missing_corners"])
+def test_pale_ground_green_patches_do_not_authorize_a_drop(shape):
+    frame = np.full((720, 1280, 3), (162, 166, 170), np.uint8)
+    color = (94, 225, 145)
+    if shape == "solid_square":
+        cv2.rectangle(frame, (620, 340), (660, 380), color, -1)
+    elif shape == "missing_corners":
+        frame[351:370, [620, 660]] = color
+        frame[[340, 380], 631:650] = color
+    else:
+        cv2.circle(frame, SCREEN_CENTER, 21, color, -1)
+        if shape == "striped_circle":
+            # A partial conflict overlay falls short of a confirmed red tile.
+            stripes = np.indices((40, 40)).sum(axis=0) % 12 < 4
+            frame[340:380, 620:660][stripes] = (50, 73, 206)
+    run = preview_fixture()
+    run.preview_grid = Grid(SCREEN_CENTER, (40., 0.), (0., 40.))
+    run.rt.capture.side_effect = lambda: frame
+    assert run.preview_tile(SCREEN_CENTER) is None
 
 
 @pytest.mark.parametrize("height", [50, 45])
