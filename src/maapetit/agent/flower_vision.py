@@ -51,7 +51,10 @@ def _intersections(area):
     peaks &= white[7:-7, 7:-7] > 68
     row, col = np.nonzero(peaks)
     windows = np.lib.stride_tricks.sliding_window_view(white, (9, 9))[row+3, col+3].astype(np.int16)
-    bright = windows > windows.min(axis=(1, 2), keepdims=True)+38
+    # White junctions on pale paving have little contrast in all three channels.
+    # Keep the original cutoff on darker ground and still require a filled diamond.
+    background = windows.min(axis=(1, 2), keepdims=True)
+    bright = windows > background + np.where(background >= 120, 20, 38)
     filled = bright.sum(axis=(1, 2))
     # A boundary can brighten a whole row without defining a grid. Always
     # include the smaller solid diamonds visible at full zoom-out.
@@ -202,6 +205,13 @@ def preview_center(frame, expected: Point, grid: Grid, *, blocked=False) -> Poin
         # Only relax the threshold if the bright outline is incomplete. Otherwise
         # shaded grass around a small preview can merge into the square.
         center = _preview_span(green & (g >= 104), width, height, left, top)
+    if center is None and not blocked:
+        # Pale ground shows through the translucent outline, raising its blue
+        # component. Only accept a full green outline against a neutral background.
+        pale = (b >= 96) & (abs(g-b) <= 24) & (abs(r-b) <= 24)
+        if pale.mean() >= .35:
+            outline = (g >= 128) & (20*b <= 9*g) & (g-r >= 35) & (5*r >= 2*g)
+            center = _preview_span(outline, width, height, left, top)
     # A yellow patch above the top row can pull the measured outline up
     # even when its overall span looks plausible. Recheck on the local grid.
     if center and not (y < 100 and abs(center[1]-y) > .20*height):
