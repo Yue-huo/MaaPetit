@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Collection
 from dataclasses import dataclass, replace
 from math import ceil, dist, remainder
 import sys
@@ -238,6 +239,7 @@ class FlowerPlacement:
         self.drag_bottom = DRAG_BOTTOM
         self.occupied: Point | None = None
         self.map_frame = None
+        self.stack_positions: dict[tuple[str, bool], float] = {}
 
     def log(self, message):
         self.rt.log(f"【自动摆阵】{message}")
@@ -670,12 +672,39 @@ class FlowerPlacement:
                 return page
         raise PlacementError("花卉栏翻页后未检测到进度变化，请检查游戏画面。")
 
-    def pages(self, frame):
-        # Start at the visible page, rewind, then sweep with overlap for clipped cards.
+    def page_stacks(self, frame) -> list[Stack]:
+        stacks = self.vision.stacks(frame)
+        progress = self.vision.page_progress(frame)
+        if progress:
+            # Project visible cards onto the scroll track. Store only a search
+            # hint, never a drag coordinate or a previously read quantity.
+            left, right = progress
+            scale = (right-left) / (1280 - 70*self.vision.sx)
+            for stack in stacks:
+                if stack.count:
+                    self.stack_positions[stack.name, stack.bud] = (left+right)/2 + (stack.center[0]-640)*scale
+        return stacks
+
+    def search_direction(self, frame, wanted: Collection[str]) -> int:
+        progress = self.vision.page_progress(frame)
+        if progress:
+            center = sum(progress)/2
+            offsets = (pos-center for (name, _), pos in self.stack_positions.items() if name in wanted)
+            nearest = min(offsets, key=abs, default=0)
+            if nearest > 0:
+                return 1
+        return -1
+
+    def pages(self, frame, *, wanted: Collection[str] = ()):
+        # Inventory scans cover both ends. Placement stops at the first usable
+        # page and can still search the other way if a stack has moved.
         frame = self._wait_for_unhighlighted_cards(frame)
         yield frame
-        for direction in (-1, 1):
+        first = self.search_direction(frame, wanted) if wanted else -1
+        for direction in (first, -first):
             for _ in range(22):
+                if self.rt.stopped:
+                    raise TaskStopped("已停止扫描。")
                 page = self.turn_page(frame, direction)
                 if page is None:
                     break
@@ -687,10 +716,13 @@ class FlowerPlacement:
                     raise PlacementError("未能确认花卉栏已翻到边界，已停止扫描。")
 
     def read_inventory(self, frame, required: Counter[str] | None = None):
+        self.stack_positions.clear()
+        read = self.page_stacks if required is not None else self.vision.stacks
+
         def stacks():
             found = False
             for page in self.pages(frame):
-                for stack in self.vision.stacks(page):
+                for stack in read(page):
                     found = True
                     yield stack
             if self.rt.stopped:
@@ -710,19 +742,40 @@ class FlowerPlacement:
         write_json(data_directory(app_root()) / "config" / "flower_scan.json", {"id": scan_id, "counts": stock})
         self.log(f"已识别 {len(stock)} 种花色，共 {sum(stock.values())} 株。")
 
-    def find_stack(self, target, frame) -> Stack:
-        for page in self.pages(frame):
-            for stack in self.vision.stacks(page):
-                if stack.name == target.name and stack.count:
-                    return stack
+    def find_stack(self, pending: Collection[Target], frame) -> Stack:
+        wanted = dict.fromkeys(t.name for t in pending)
+        for page in self.pages(frame, wanted=wanted):
+            available = {}
+            for stack in self.page_stacks(page):
+                if stack.count:
+                    available.setdefault(stack.name, stack)
+            for name in wanted:
+                if name in available:
+                    return available[name]
+        target = next(iter(pending))
         raise PlacementError(f"摆到{target.label}时未找到可用的{target.name}，请检查仓库数量。")
 
-    def place(self, target: Target, pos: Point) -> bool:
-        """Return False only for a confirmed obstacle after recalling the flower."""
+    def place_next(self, pending: dict[Target, Point]) -> bool:
         base = self.park(clear_grid=True)
         self.check_camera(base)
         self.map_frame = base
-        source = self.find_stack(target, base)
+        source = self.find_stack(pending, base)
+        # Keep each calibrated point bound to its original target, even when
+        # the inventory changes the order in which we visit those targets.
+        target = next(t for t in pending if t.name == source.name)
+        placed = self.place(target, pending[target], source)
+        if not placed:
+            self.skip(target)
+        del pending[target]
+        return placed
+
+    def skip(self, target: Target):
+        self.skipped.append(target)
+        self.log(f"{target.label}有障碍物，跳过{target.name}。")
+
+    def place(self, target: Target, pos: Point, source: Stack) -> bool:
+        """Return False only for a confirmed obstacle after recalling the flower."""
+        base = self.map_frame
         preview: TilePreview | None = None
 
         def confirm():
@@ -773,6 +826,8 @@ class FlowerPlacement:
             # case the live green outline and a one-unit decrease must agree.
             visible = covered or drop_visible(base, after, center)
             if visible and source.count and count == source.count-1:
+                if count == 0:
+                    self.stack_positions.pop((source.name, source.bud), None)
                 self.occupied = drag_point(center, self.drag_top, self.drag_bottom)
                 self.placed += 1
                 self.log(f"已摆放 {self.placed} 株，{target.label}放入{target.name}。")
@@ -825,12 +880,16 @@ class FlowerPlacement:
             pos = sites[target.row * params["cols"] + target.col]
             if pos is not None and not can_preview(pos, self.preview_grid, self.drag_top, self.drag_bottom):
                 raise PlacementError(f"{target.label}校准后无法安全拖入，请调整视角。尚未摆放。")
-        self.log("定位完成，开始逐株摆放。请保持镜头不动。")
+        self.log("定位完成，优先摆放当前页的花，再就近翻页。请保持镜头不动。")
+        pending: dict[Target, Point] = {}
         for target in targets:
             pos = sites[target.row * params["cols"] + target.col]
-            if pos is None or not self.place(target, pos):
-                self.skipped.append(target)
-                self.log(f"{target.label}有障碍物，跳过{target.name}。")
+            if pos is None:
+                self.skip(target)
+            else:
+                pending[target] = pos
+        while pending:
+            self.place_next(pending)
         self.log(f"完成，{self.progress()}")
 
 

@@ -1,3 +1,4 @@
+from collections import Counter
 from inspect import unwrap
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -329,6 +330,95 @@ def test_page_turn_never_drags_indicator_when_cards_are_missing():
     run.rt.swipe.assert_not_called()
 
 
+def three_page_inventory(cards):
+    run = FlowerPlacement(Mock(stopped=False))
+    run.vision = Mock(sx=1.)
+    run.vision.card_boxes.return_value = []
+    run.vision.stacks.side_effect = lambda page: cards[page]
+    run.vision.page_progress.side_effect = lambda page: (35+400*page, 435+400*page)
+    run.check_bar = Mock()
+    run.check_camera = Mock()
+    turns = []
+
+    def turn(page, direction):
+        dest = page + direction
+        if 0 <= dest < len(cards):
+            turns.append(dest)
+            return dest
+        return None
+
+    run.turn_page = turn
+    return run, turns
+
+
+def test_place_visible_colors_then_nearest_page_preserving_calibrated_targets(monkeypatch):
+    white = Stack("白百合", False, 3, (70, 650))
+    blue = Stack("青百合", True, 2, (470, 650))
+    pink = Stack("粉月季", True, 1, (900, 650))
+    yellow = Stack("黄百合", True, 2, (160, 650))
+    cards = [[white], [blue, pink], [yellow]]
+    run, turns = three_page_inventory(cards)
+    monkeypatch.setattr(action, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(action, "vision_for", lambda *_: run.vision)
+    run.vision.names = [s.name for page in cards for s in page]
+    run.rt.controller.resolution = (1920, 1080)
+    run.rt.viewport = REFERENCE_VIEWPORT
+    run.open_flowers = Mock(return_value=0)
+    run.prepare_camera = Mock()
+    run.preview_grid = CENTER_GRID
+    sites = layout_points(CENTER_GRID, 3, 3)
+    sites[8] = None  # Confirmed blocked corner.
+
+    def locate(*args, **kwargs):
+        assert turns == [1, 2]  # Full stock check.
+        turns.clear()
+        # Placement begins on the middle view. The yellow card has moved.
+        cards[2] = [Stack(yellow.name, True, 2, (320, 650))]
+        return sites
+
+    run.find_site = locate
+    run.park = Mock(side_effect=lambda **kw: turns[-1] if turns else 1)
+    run.place = Mock(return_value=True)
+    cells = [white.name, yellow.name, blue.name, None, pink.name, blue.name,
+             white.name, yellow.name, white.name]
+    run.run(dict(mode="place", rows=3, cols=3, cells=cells))
+    assert turns == [2, 1, 0]
+    visits = [call.args for call in run.place.call_args_list]
+    assert [3*t.row+t.col for t, _, _ in visits] == [2, 4, 5, 1, 7, 0, 6]
+    for target, pos, source in visits:
+        index = 3*target.row + target.col
+        assert source.name == target.name == cells[index]
+        assert pos == sites[index]
+        if source.name == yellow.name:
+            assert source.center == (320, 650)
+    assert run.skipped == [Target(white.name, 2, 2)]
+
+
+def test_page_hint_is_only_a_direction_and_a_moved_card_is_reidentified():
+    cards = [[], [], [stack(3)]]
+    run, turns = three_page_inventory(cards)
+    run.read_inventory(0, Counter({"白百合": 1}))
+    turns.clear()
+    moved = Stack("白百合", True, 2, (810, 650))
+    cards[:] = [[moved], [stack(None)], [stack(3, name="黄百合")]]
+    target = Target("白百合", 1, 0)
+    assert run.find_stack([target], 1) == moved
+    assert turns == [2, 1, 0]
+    turns.clear()
+    assert run.find_stack([target], 1) == moved
+    assert turns == [0]
+
+
+def test_same_color_stacks_have_independent_hints_and_scan_resets_them():
+    cards = [[stack(1)], [], [stack(3, False)]]
+    run, turns = three_page_inventory(cards)
+    assert run.read_inventory(0, Counter({"白百合": 4})) == {"白百合": 4}
+    assert len(run.stack_positions) == 2
+    assert run.search_direction(1, ["白百合"]) == 1
+    assert run.read_inventory(0) == {"白百合": 4}
+    assert not run.stack_positions
+
+
 @pytest.mark.parametrize(("rows", "cols"), [(16, 9), (9, 16), (16, 16)])
 def test_oversized_layout_stops_before_game_capture_or_input(monkeypatch, rows, cols):
     monkeypatch.setattr(action, "sys", SimpleNamespace(platform="win32"))
@@ -517,12 +607,15 @@ def layout_with_inventory(monkeypatch, pages):
     monkeypatch.setattr(action, "write_json", Mock())
     vision = Mock(names=["白百合", "黄百合", "青百合"])
     vision.stacks.side_effect = pages
+    vision.page_progress.return_value = None
     monkeypatch.setattr(action, "vision_for", lambda *_: vision)
     run = FlowerPlacement(Mock(stopped=False, capture_vertical_scale=1., capture_horizontal_scale=1.))
     run.rt.controller.resolution = (2560, 1440)
     run.rt.viewport = REFERENCE_VIEWPORT
     run.open_flowers = Mock(return_value="flowers")
     run.pages = Mock(return_value=range(len(pages)))
+    run.park = Mock(return_value=drop_frames()[0])
+    run.find_stack = Mock(side_effect=lambda pending, _: stack(1, name=next(iter(pending)).name))
     run.prepare_camera = Mock()
     run.find_site = Mock(return_value=[(100 + i*52, 200) for i in range(6)])
     run.preview_grid = CENTER_GRID
@@ -697,7 +790,8 @@ def test_place_resets_heading_before_selecting_tabs_and_counting(monkeypatch, st
     )
     vision.flowers_open.return_value = False  # The brush is available before opening Flowers.
     stages = ["items", "plants", "flowers"]
-    run.park = Mock(side_effect=stages[stages.index(returned):])
+    run.park = Mock(side_effect=stages[stages.index(returned):] + ["flowers"])
+    run.find_stack = Mock(return_value=stack(1))
     vision.menu_stage.side_effect = lambda frame: frame
     events = []
     rt.press_key.side_effect = lambda key, **_: events.append(key) or True
@@ -986,7 +1080,7 @@ def test_successful_drop_checks_correct_stack_without_hovering_back_on_flower():
     run.find_stack = Mock(return_value=stack(32, name="黄百合"))
     run.vision = Mock()
     run.vision.stacks.return_value = [stack(6, False, "黄百合"), stack(31, name="黄百合")]
-    run.place(Target("黄百合", 1, 0), (500, 140))
+    run.place_next({Target("黄百合", 1, 0): (500, 140)})
     run.preview_tile.assert_called_once_with((500, 140), extra_frames=0)
     run.rt.drag_with_preview.assert_called_once()
     assert run.placed == 1
@@ -1001,7 +1095,7 @@ def test_temporary_unreadable_count_only_rechecks_screenshot():
     run.find_stack = Mock(return_value=stack(32))
     run.vision = Mock()
     run.vision.stacks.side_effect = [[stack(None)], [stack(31)]]
-    run.place(Target("白百合", 1, 0), (500, 140))
+    run.place_next({Target("白百合", 1, 0): (500, 140)})
     assert run.placed == 1
     run.preview_tile.assert_called_once_with((500, 140), extra_frames=0)
     run.rt.drag_with_preview.assert_called_once()
@@ -1014,10 +1108,13 @@ def test_stop_if_stock_changes_after_the_initial_check():
     run.check_bar = Mock()
     run.pages = Mock(return_value=["page"])
     run.vision = Mock()
+    run.vision.page_progress.return_value = None
     run.vision.stacks.side_effect = [[stack(1)], [], []]
-    run.place(Target("白百合", 0, 0), (500, 140))
+    run.stack_positions = {("白百合", True): 200., ("白百合", False): 950.}
+    run.place_next({Target("白百合", 0, 0): (500, 140)})
+    assert run.stack_positions == {("白百合", False): 950.}
     with pytest.raises(PlacementError, match="第 1 行第 2 列.*白百合"):
-        run.place(Target("白百合", 1, 0), (552, 140))
+        run.place_next({Target("白百合", 1, 0): (552, 140)})
     assert run.placed == 1
     run.rt.drag_with_preview.assert_called_once()
     assert run.rt.drag_with_preview.call_args.args[0] == (69, 650)
@@ -1038,7 +1135,7 @@ def test_conflict_or_unverified_drop_does_not_retry(visible, count, details):
     run.vision = Mock()
     run.vision.stacks.return_value = [stack(count)]
     with pytest.raises(PlacementError, match=details + "。未重试"):
-        run.place(Target("白百合", 2, 1), (500, 140))
+        run.place_next({Target("白百合", 2, 1): (500, 140)})
     run.rt.drag_with_preview.assert_called_once()
     run.preview_tile.assert_called_once_with((500, 140), extra_frames=0)
 
@@ -1128,7 +1225,7 @@ def test_1080p_top_corners_and_actual_drop_use_the_same_safe_pointer():
     run.rt.capture.side_effect = lambda: preview_frame(site[0])
     run.find_stack = Mock(return_value=stack(7))
     run.vision.stacks.return_value = [stack(6)]
-    assert run.place(Target("白百合", 0, 0), site[0])
+    assert run.place_next({Target("白百合", 0, 0): site[0]})
     run.rt.move.assert_called_with(248, 67)
     assert run.occupied == (248, 67)
 
@@ -1433,6 +1530,8 @@ def preview_fixture(*, mock_grid=True):
     rt.viewport = REFERENCE_VIEWPORT
     run = FlowerPlacement(rt)
     run.vision = Mock(sx=1., sy=1.)
+    run.vision.page_progress.return_value = None
+    run.vision.card_boxes.return_value = []
     run.vision.stacks.return_value = [stack(7)]
     run.vision.flowers_open.return_value = False
     run.park = Mock(return_value=drop_frames()[0])
@@ -1703,7 +1802,7 @@ def test_calibrated_corner_can_still_be_planted_below_load_meter():
     run.rt.capture.side_effect = lambda: zoomed_preview(site[14])
     run.find_stack = Mock(return_value=stack(7))
     run.vision.stacks.return_value = [stack(6)]
-    assert run.place(Target("白百合", 14, 0), site[14])
+    assert run.place_next({Target("白百合", 14, 0): site[14]})
     run.rt.move.assert_called_with(925, 71)
     assert run.occupied == (925, 71)
 
@@ -1721,7 +1820,7 @@ def test_calibration_check_ignores_empty_and_obstructed_cells(monkeypatch):
     run.find_site.return_value = [(640, 360), (996, 45), (996, 45), None]
     run.run(dict(mode="place", rows=1, cols=4, cells=["白百合", None, "白百合", "白百合"],
                  obstacles=[False, False, True, False]))
-    run.place.assert_called_once_with(Target("白百合", 0, 0), (640, 360))
+    run.place.assert_called_once_with(Target("白百合", 0, 0), (640, 360), stack(1))
     assert run.skipped == [Target("白百合", 3, 0)]
 
 
@@ -1812,7 +1911,7 @@ def test_any_corner_can_use_two_local_grids_only_for_alignment(rows, cols, index
 
     run.rt.drag_with_preview.side_effect = drag
     with pytest.raises(PlacementError, match="无法确认红框或绿框"):
-        run.place(Target("白百合", index % cols, index // cols), measured)
+        run.place_next({Target("白百合", index % cols, index // cols): measured})
     assert decisions == [False, False, False] and run.placed == 0
     run.rt.diagnostic.assert_called_once()
     assert run.rt.diagnostic.call_args.kwargs["image"] is faint
@@ -1901,7 +2000,7 @@ def test_late_green_after_recall_retries_the_same_tile_with_the_current_card():
     run.vision.stacks.side_effect = [[recalled], [stack(6, name=target.name)]]
     # The outline arrives on the third frame of the second drag.
     run.rt.capture.side_effect = [before]*4 + [preview_frame(pos), after]
-    assert run.place(target, pos)
+    assert run.place_next({target: pos})
     assert run.placed == 59 and not run.skipped
     assert [c.args[0] for c in run.rt.drag_with_preview.call_args_list] == [(69, 650), recalled.center]
     assert [c.args for c in run.rt.move.call_args_list].count(pos) == 2
@@ -1915,7 +2014,7 @@ def test_red_on_retry_recalls_and_skips_without_another_drag():
     run.preview_grid = CENTER_GRID
     run.find_stack = Mock(return_value=stack(7))
     run.rt.capture.side_effect = [drop_frames()[0]]*2 + [blocked_frame(CENTER_GRID.center)]
-    assert not run.place(Target("白百合", 0, 0), CENTER_GRID.center)
+    assert not run.place_next({Target("白百合", 0, 0): CENTER_GRID.center})
     assert run.rt.drag_with_preview.call_count == 2
     assert run.vision.stacks.call_count == 2
     assert run.placed == 0
@@ -1929,7 +2028,7 @@ def test_unreadable_preview_needs_the_same_stack_back_before_retry(recalled):
     run.preview_tile = Mock(return_value=None)
     run.vision.stacks.return_value = [recalled]
     with pytest.raises(PlacementError, match="未确认预览花卉已收回"):
-        run.place(Target("白百合", 0, 0), CENTER_GRID.center)
+        run.place_next({Target("白百合", 0, 0): CENTER_GRID.center})
     run.rt.drag_with_preview.assert_called_once()
 
 
@@ -1940,7 +2039,7 @@ def test_camera_change_during_recall_stops_before_retry():
     run.preview_tile = Mock(return_value=None)
     run.check_camera = Mock(side_effect=[None, PlacementError("镜头移动")])
     with pytest.raises(PlacementError, match="镜头移动"):
-        run.place(Target("白百合", 0, 0), CENTER_GRID.center)
+        run.place_next({Target("白百合", 0, 0): CENTER_GRID.center})
     run.rt.drag_with_preview.assert_called_once()
 
 
@@ -1956,7 +2055,7 @@ def test_stop_between_recall_and_retry_is_respected():
 
     run.vision.stacks.side_effect = recall
     with pytest.raises(TaskStopped):
-        run.place(Target("白百合", 0, 0), CENTER_GRID.center)
+        run.place_next({Target("白百合", 0, 0): CENTER_GRID.center})
     run.rt.drag_with_preview.assert_called_once()
 
 
@@ -2058,7 +2157,7 @@ def test_red_tile_with_failed_recall_is_not_counted_as_skipped():
     run.vision.stacks.return_value = [stack(6)]
     run.rt.capture.side_effect = lambda: blocked_frame(CENTER_GRID.center)
     with pytest.raises(PlacementError, match="收回"):
-        run.place(Target("白百合", 0, 0), CENTER_GRID.center)
+        run.place_next({Target("白百合", 0, 0): CENTER_GRID.center})
     assert not run.placed and not run.skipped
 
 
@@ -2104,11 +2203,11 @@ def test_covered_tile_needs_both_live_preview_and_count_decrease(green, count, o
         run.rt.capture.side_effect = lambda: preview_frame(pos, color=(40, 55, 235))
     target = Target("白百合", 12, 12)
     if ok:
-        run.place(target, pos)
+        run.place_next({target: pos})
         assert run.placed == 1
     else:
         with pytest.raises(PlacementError, match="未重试" if green else "未确认预览花卉已收回"):
-            run.place(target, pos)
+            run.place_next({target: pos})
         assert run.placed == 0
     run.rt.drag_with_preview.assert_called_once()
 
@@ -2262,7 +2361,7 @@ def test_small_layout_drag_stays_inside_both_card_and_target():
     run.find_stack = Mock(return_value=Stack("白百合", True, 7, (1240, 650)))
     run.vision.stacks.return_value = [stack(6)]
     run.rt.capture.side_effect = lambda: preview_frame((407, 38))
-    run.place(Target("白百合", 0, 0), (407, 38))
+    run.place_next({Target("白百合", 0, 0): (407, 38)})
     assert run.rt.drag_with_preview.call_args.args[0] == (1220, 650)
     run.rt.move.assert_called_with(407, 50)
     assert run.placed == 1
