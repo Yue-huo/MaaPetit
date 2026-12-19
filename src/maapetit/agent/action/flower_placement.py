@@ -259,7 +259,10 @@ class FlowerPlacement:
     def park(self, *, clear_grid=False):
         # The transparent area above the cards can still show grid lines. Hover below
         # the cards for an unobstructed comparison frame during map checks.
-        self.move((640, 704) if clear_grid else (650, 580), .3)
+        point = (640, 704) if clear_grid else (650, 580)
+        # The previous drop already parked here. Always take a fresh frame.
+        if not clear_grid or self.rt.cursor_position() != point:
+            self.move(point, .3)
         return self.capture()
 
     def grid(self, frame, cursor) -> Grid | None:

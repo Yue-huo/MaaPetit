@@ -41,6 +41,17 @@ def test_inventory_assets_and_card_recognition():
     assert vision.stacks(np.zeros((720, 1280, 3), np.uint8)) == []
 
 
+def test_inventory_matches_every_bud_and_bloom_in_the_atlas():
+    vision = FlowerVision()
+    with np.load(DATA / "flower_inventory.npz") as atlas:
+        icons = atlas["icons"]
+    tile = np.full((80, 80, 3), (75, 83, 90), np.uint8)
+    assert vision._identify(tile) is None
+    for index, icon in enumerate(icons):
+        tile[6:75, 5:74] = cv2.resize(icon, (69, 69))
+        assert vision._identify(tile) == index
+
+
 @pytest.mark.parametrize("sy", [1., .9])
 def test_inventory_cards_stay_separate_across_a_thin_toolbar_edge(sy):
     vision = FlowerVision(sy)
@@ -945,6 +956,19 @@ def test_drop_confirmation_rejects_thin_grid_lines_and_adjacent_flowers():
     after[:, 551:553] = 128
     assert drop_visible(before, after, (500, 140))
     assert not drop_visible(before, after, (552, 140))
+
+
+def test_consecutive_map_checks_skip_only_the_redundant_move_and_wait():
+    rt = Mock(stopped=False)
+    run = FlowerPlacement(rt)
+    rt.cursor_position.side_effect = [(500, 140), (640, 704), None]
+    rt.capture.side_effect = ["placed", "fresh", "repositioned"]
+    assert run.park(clear_grid=True) == "placed"
+    assert run.park(clear_grid=True) == "fresh"
+    rt.move.assert_called_once_with(640, 704)
+    rt.sleep.assert_called_once_with(.3)
+    assert run.park(clear_grid=True) == "repositioned"
+    assert rt.move.call_count == rt.sleep.call_count == 2
 
 
 def drop_fixture():

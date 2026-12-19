@@ -408,7 +408,7 @@ class FlowerVision:
         crops = [cv2.resize(tile[y:y+69, x:x+69], (32, 32), interpolation=cv2.INTER_AREA)
                  for y in range(2, 10) for x in range(1, 11)]
         candidates = _features(np.stack(crops))
-        dot = cv2.gemm(candidates, self.icons, 2, np.empty((0, 0), np.float32), 0, flags=cv2.GEMM_2_T)
+        dot = 2 * (candidates @ self.icons.T)
         score = (dot / (np.square(candidates).sum(1)[:, None] + self.energy)).max(axis=0)
         second, best = np.argsort(score)[-2:]
         if score[best] >= .90 and score[best] - score[second] >= .012:
