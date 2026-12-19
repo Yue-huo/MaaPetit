@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from math import ceil, dist, remainder
 import sys
@@ -92,6 +93,8 @@ def parse_targets(params, names) -> list[Target]:
 
 
 MAX_PLACEMENT_SIDE = 15
+DRAG_CLEARANCE_PX = 100
+DRAG_SIDE = 60
 DRAG_TOP = 50
 DRAG_BOTTOM = 670
 SCREEN_CENTER = (640, 360)  # The inventory and toolbar disappear while dragging.
@@ -101,7 +104,12 @@ MAP_CENTER = (640, 256)  # Between the construction toolbar and inventory, in 12
 def drag_margin(client_height: int, viewport: GameViewport = REFERENCE_VIEWPORT) -> int:
     # At 1080p the old 50 px margin only clears 75 client pixels. Both edges pan.
     height = round(client_height * viewport.height / viewport.frame_size[1])
-    return max(DRAG_TOP, ceil(100 * 720 / (height or 1080)))
+    return max(DRAG_TOP, ceil(DRAG_CLEARANCE_PX * 720 / (height or 1080)))
+
+
+def pickup_side_margin(client_width: int, viewport: GameViewport = REFERENCE_VIEWPORT) -> int:
+    width = round(client_width * viewport.content_size[0] / viewport.frame_size[0])
+    return max(DRAG_SIDE, ceil(DRAG_CLEARANCE_PX * 1280 / (width or 1280)))
 
 
 def drag_top_limit(client_height: int, viewport: GameViewport = REFERENCE_VIEWPORT) -> int:
@@ -124,7 +132,7 @@ def drag_point(point: Point, drag_top: int = DRAG_TOP, drag_bottom: int = DRAG_B
             x = 895
     elif y < HEADER_BOTTOM and 240 <= x < 248:
         x = 248  # Allow 5 px of grid fit error at the name boundary (245).
-    return max(60, min(1220, x)), y
+    return max(DRAG_SIDE, min(1280-DRAG_SIDE, x)), y
 
 
 def same_tile(center: Point, point: Point, grid: Grid) -> bool:
@@ -232,6 +240,7 @@ class FlowerPlacement:
         self.placed = 0
         self.skipped: list[Target] = []
         self.preview_grid: Grid | None = None
+        self.pickup_side = DRAG_SIDE
         self.drag_top = DRAG_TOP
         self.drag_bottom = DRAG_BOTTOM
         self.occupied: Point | None = None
@@ -441,11 +450,30 @@ class FlowerPlacement:
                 return grid
         raise PlacementError("拖花时未识别到俯视粗网格，请检查镜头和物品栏。")
 
-    def lift(self, source: Stack):
-        # Start vertically even if the destination is on the inventory row.
-        x, y = drag_point(source.center)
-        self.move((x, y-24), .06)
-        self.move((x, y-120), .3)
+    def drag_flower(self, source: Stack, preview: Callable[[], bool]) -> bool:
+        x, y = source.center
+        w, h = source.card_size
+        # A scrolled card can lie entirely inside the camera pan zone. Keep
+        # the press inside the card, with a 10% inset from its rounded edges.
+        safe_x = max(self.pickup_side, min(1280-self.pickup_side, x))
+        reach = 2*w//5
+        start_x = max(x-reach, min(x+reach, safe_x))
+        start_y = max(y-2*h//5, min(y, self.drag_bottom))
+
+        def lift_and_preview():
+            # Clear the pan zone before the first wait. Scale the inward move
+            # by the card aspect so the lift stays steeper than a page swipe.
+            rise = 24 + ceil(abs(safe_x-start_x) * h / w)
+            lift_y = min(start_y-rise, self.drag_bottom)
+            self.move((safe_x, lift_y), .06)
+            hold_x = safe_x
+            if x != safe_x:
+                hold_x += w//2 if x < safe_x else -(w//2)
+            self.move((hold_x, lift_y-96), .3)
+            return preview()
+
+        return self.rt.drag_with_preview((start_x, start_y), lift_and_preview,
+                                         cancel_key="stow_tool", confirm_cancel=self.confirm_cancel)
 
     def preview_tile(self, point: Point) -> TilePreview | None:
         assert self.preview_grid is not None
@@ -537,7 +565,6 @@ class FlowerPlacement:
 
         def inspect_corners():
             nonlocal unreadable
-            self.lift(source)
             self.preview_grid = self.locate_grid()
             site.extend(layout_points(self.preview_grid, rows, cols, self.drag_top, self.drag_bottom))
             if not site:
@@ -561,8 +588,7 @@ class FlowerPlacement:
                 self.log(f"第 {row+1} 行第 {col+1} 列已用两帧粗网格定位，放花前仍需确认绿框。")
             return False  # Always recall the preview before planting.
 
-        self.rt.drag_with_preview(drag_point(source.center), inspect_corners,
-                                  cancel_key="stow_tool", confirm_cancel=self.confirm_cancel)
+        self.drag_flower(source, inspect_corners)
         self.check_recall(source)
         if not site:
             raise PlacementError(f"拖花后，避开屏幕边缘的区域放不下 {rows}×{cols} 阵型，请调整视角或缩小阵型。尚未摆放。")
@@ -704,12 +730,10 @@ class FlowerPlacement:
 
         def confirm():
             nonlocal preview
-            self.lift(source)
             preview = self.preview_tile(pos)
             return preview is not None and not preview.blocked
 
-        dropped = self.rt.drag_with_preview(drag_point(source.center), confirm,
-                                            cancel_key="stow_tool", confirm_cancel=self.confirm_cancel)
+        dropped = self.drag_flower(source, confirm)
         if preview is None:
             self.check_recall(source)
             raise PlacementError(f"{target.label}无法确认红框或绿框，已取消拖动{target.name}。")
@@ -777,8 +801,10 @@ class FlowerPlacement:
         self.log(f"正在核对整阵所需的 {len(required)} 种花色，共 {len(targets)} 株。")
         self.read_inventory(flowers, required)
         self.log("整阵库存充足。")
-        self.drag_top = drag_top_limit(self.rt.controller.resolution[1], self.rt.viewport)
-        self.drag_bottom = 720 - drag_margin(self.rt.controller.resolution[1], self.rt.viewport)
+        width, height = self.rt.controller.resolution
+        self.pickup_side = pickup_side_margin(width, self.rt.viewport)
+        self.drag_top = drag_top_limit(height, self.rt.viewport)
+        self.drag_bottom = 720 - drag_margin(height, self.rt.viewport)
         self.prepare_camera(params["rows"], params["cols"])
         sites = self.find_site(params["rows"], params["cols"], params.get("obstacles", []),
                                preferred_names=required.keys())

@@ -2112,6 +2112,76 @@ def test_too_little_room_to_move_inward_never_probes_an_adjacent_square():
     run.rt.capture.assert_not_called()
 
 
+@pytest.mark.parametrize(("width", "height", "center"), [
+    (1280, 720, (69, 650)), (1280, 720, (1211, 650)),  # First and last cards.
+    (1280, 720, (40, 650)), (1280, 720, (1240, 650)),  # Flush after scrolling.
+    (1366, 768, (39, 650)), (1600, 900, (1240, 650)), (1920, 1080, (39, 650)),
+    (1280, 800, (1240, 657)),
+    (1280, 800, (69, 657)), (1920, 1080, (69, 650)), (1280, 720, (156, 650)),
+])
+def test_edge_card_pickup_stays_on_card_then_clears_edges_in_both_drags(
+        monkeypatch, width, height, center):
+    monkeypatch.setattr(action, "sys", SimpleNamespace(platform="win32"))
+    run = preview_fixture()
+    rt = run.rt
+    rt.capture.side_effect = None
+    rt.controller.resolution = (width, height)
+    rt.viewport = GameViewport((width, height), 0, height)
+    size = (79, round(80*rt.viewport.vertical_scale))
+    source = Stack("白百合", True, 7, center, size)
+    run.vision.names = [source.name]
+    run.vision.stacks.return_value = [source]
+    monkeypatch.setattr(action, "vision_for", lambda *_: run.vision)
+    run.open_flowers = Mock()
+    run.read_inventory = Mock()
+    run.prepare_camera = Mock()
+    run.find_stack = Mock(return_value=source)
+    run.preview_tile = Mock(side_effect=[TilePreview(SCREEN_CENTER), TilePreview(SCREEN_CENTER, True)])
+    run.run(dict(mode="place", rows=1, cols=1, cells=[source.name]))
+
+    # The same card is used for site preview and for the actual drop.
+    assert rt.drag_with_preview.call_count == 2
+    assert rt.move.call_count == 4
+    for index, drag in enumerate(rt.drag_with_preview.call_args_list):
+        x, y = drag.args[0]
+        assert abs(x-center[0]) <= size[0]*.4 and abs(y-center[1]) <= size[1]*.4
+        first, lifted = [call.args for call in rt.move.call_args_list[2*index:2*index+2]]
+        assert lifted[1] < first[1] < y
+        # Both waits must be clear of the pan zone, including the first 60 ms.
+        for px, py in (first, lifted):
+            assert min(px, 1280-px) * width / 1280 >= 100
+            assert (720-py) * height / 720 >= 100
+        assert (y-first[1]) * height / 720 > abs(first[0]-x) * width / 1280
+        if min(x, 1280-x) * width / 1280 >= 100:
+            assert first[0] == x
+        if min(center[0], 1280-center[0])*width/1280 < 100:
+            assert abs(x-640) < abs(center[0]-640)
+            assert abs(lifted[0]-640) < abs(x-640)
+        else:
+            assert x == lifted[0] == center[0]
+    rt.swipe.assert_not_called()
+
+
+def test_pickup_uses_content_width_and_measured_card_bounds(monkeypatch):
+    viewport = GameViewport((1600, 720), 0, 720, left=160, width=1280)
+    assert action.pickup_side_margin(1600, viewport) == 100
+    frame = np.zeros((720, 1280, 3), np.uint8)
+    frame[610:690, :56] = (75, 83, 90)
+    vision = FlowerVision(horizontal_scale=.7)
+    monkeypatch.setattr(vision, "_identify", lambda _: 0)
+    monkeypatch.setattr(vision, "_count", lambda _: 1)
+    source, = vision.stacks(frame)
+    assert source.card_size == (56, 80)
+    run = preview_fixture()
+    run.pickup_side = action.pickup_side_margin(1828)
+    run.drag_flower(source, lambda: False)
+    x, y = run.rt.drag_with_preview.call_args.args[0]
+    assert 28 < x < 56
+    first, lifted = [call.args for call in run.rt.move.call_args_list]
+    assert run.pickup_side <= first[0] < lifted[0]
+    assert y-first[1] > (first[0]-x) * 1828 / 1280
+
+
 def test_small_layout_drag_stays_inside_both_card_and_target():
     run = preview_fixture()
     run.preview_grid = CENTER_GRID
