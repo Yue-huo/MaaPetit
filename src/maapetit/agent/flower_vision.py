@@ -187,8 +187,10 @@ def _edge_preview(mask, grid: Grid, left: int, top: int) -> bool:
     west, east = cols[:5].max(), cols[-5:].max()
     north, south = rows[:5].max(), rows[-5:].max()
     if over_load_meter(grid.center):
-        # The load meter can mask the top or one side, never the bottom.
-        # All four edges must remain visible, with at most one weak edge.
+        # The label can cover an upper corner on small tiles. Require strong
+        # support along the bottom and opposite side before accepting that case.
+        if south >= .75 and max(west, east) >= .75 and min(west, east) >= .42 and north >= .22:
+            return True
         weak, middle, _ = sorted((west, east, north))
         return bool(south >= .60 and middle >= .50 and weak >= .25)
     # Shading at the bottom or a yellow ground marking anywhere can

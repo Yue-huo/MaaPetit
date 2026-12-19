@@ -92,6 +92,7 @@ def parse_targets(params, names) -> list[Target]:
 
 
 MAX_PLACEMENT_SIDE = 15
+MAX_PREVIEW_RETRIES = 2
 DRAG_TOP = 50
 DRAG_BOTTOM = 670
 SCREEN_CENTER = (640, 360)  # The inventory and toolbar disappear while dragging.
@@ -232,6 +233,7 @@ class FlowerPlacement:
         self.placed = 0
         self.skipped: list[Target] = []
         self.preview_grid: Grid | None = None
+        self._unreadable_preview = None
         self.drag_top = DRAG_TOP
         self.drag_bottom = DRAG_BOTTOM
         self.occupied: Point | None = None
@@ -447,27 +449,44 @@ class FlowerPlacement:
         self.move((x, y-24), .06)
         self.move((x, y-120), .3)
 
-    def preview_tile(self, point: Point) -> TilePreview | None:
+    def preview_tile(self, point: Point, *, extra_frames: int = 0) -> TilePreview | None:
         assert self.preview_grid is not None
+        self._unreadable_preview = None
         cursor = drag_point(point, self.drag_top, self.drag_bottom)
         if not can_preview(point, self.preview_grid, self.drag_top, self.drag_bottom):
             return None
         self.move(cursor, .2)
-        # Give the shaded bottom row one more frame, still holding the same flower.
-        for attempt in range(3 if point[1] >= BOTTOM_SHADE_Y else 2):
+        # Allow more time for a late outline on retries and in the bottom shade.
+        frames = 3 if point[1] >= BOTTOM_SHADE_Y else 2
+        for attempt in range(frames + extra_frames):
             if attempt:
                 self.rt.sleep(.15)
             frame, pointer = self.held_frame(cursor)
-            grid = self.preview_grid
-            if attempt:
-                # A partly covered corner can have a different local pitch.
-                grid = self.grid(frame, point) or grid
+            local = self.grid(frame, point) if attempt else None
+            grid = local or self.preview_grid
+            # A projected center can be just outside the color mask's search
+            # tolerance. Only recheck at a measured center inside the same tile.
+            recheck = (local is not None and grid.center != point
+                       and abs(grid.pitch-self.preview_grid.pitch) <= .10*self.preview_grid.pitch
+                       and same_tile(grid.center, point, self.preview_grid))
             for blocked in (True, False):
                 center = preview_center(frame, point, grid, blocked=blocked)
+                if center is None and recheck:
+                    candidate = preview_center(frame, grid.center, grid, blocked=blocked)
+                    if (candidate and dist(candidate, grid.center) <= 2
+                            and same_tile(candidate, point, self.preview_grid)):
+                        center = candidate
                 if center and reachable(center, pointer, self.preview_grid):
                     if blocked:
                         self.occupied = cursor
                     return TilePreview(center, blocked)
+            # Keep the held frame until recall finishes. The inventory hides
+            # the outline in later screenshots. Never write while dragging.
+            if attempt == frames + extra_frames - 1:
+                self._unreadable_preview = frame, {
+                    "target": point, "cursor": pointer, "pitch": grid.pitch,
+                    "local_center": local.center if local else None,
+                }
         return None
 
     def measure_covered_corner(self, point: Point) -> Point | None:
@@ -511,13 +530,14 @@ class FlowerPlacement:
             return
         raise PlacementError("未确认拖花预览已取消，花株可能已落位，请核对地图和库存。")
 
-    def check_recall(self, source: Stack):
+    def check_recall(self, source: Stack) -> Stack:
         frame = self.park(clear_grid=True)
         self.check_bar(frame)
         self.check_camera(frame)
-        if not any((s.name, s.bud, s.count) == (source.name, source.bud, source.count)
-                   for s in self.vision.stacks(frame)):
-            raise PlacementError("未确认预览花卉已收回，请核对仓库和地图。")
+        for stack in self.vision.stacks(frame):
+            if (stack.name, stack.bud, stack.count) == (source.name, source.bud, source.count):
+                return stack
+        raise PlacementError("未确认预览花卉已收回，请核对仓库和地图。")
 
     def find_site(self, rows, cols, obstacles, *, preferred_names=()) -> list[Point | None]:
         base = self.park(clear_grid=True)
@@ -705,14 +725,27 @@ class FlowerPlacement:
         def confirm():
             nonlocal preview
             self.lift(source)
-            preview = self.preview_tile(pos)
+            preview = self.preview_tile(pos, extra_frames=retry)
             return preview is not None and not preview.blocked
 
-        dropped = self.rt.drag_with_preview(drag_point(source.center), confirm,
-                                            cancel_key="stow_tool", confirm_cancel=self.confirm_cancel)
-        if preview is None:
-            self.check_recall(source)
-            raise PlacementError(f"{target.label}无法确认红框或绿框，已取消拖动{target.name}。")
+        # Retry only a recalled, unreadable preview. Never retry an uncertain drop.
+        for retry in range(MAX_PREVIEW_RETRIES + 1):
+            if self.rt.stopped:
+                raise TaskStopped("已停止摆阵。")
+            if retry:
+                self.log(f"{target.label}未识别到红框或绿框，已收回{target.name}，"
+                         f"正在原格重试（{retry}/{MAX_PREVIEW_RETRIES}）。")
+            dropped = self.rt.drag_with_preview(drag_point(source.center), confirm,
+                                                cancel_key="stow_tool", confirm_cancel=self.confirm_cancel)
+            if preview is not None:
+                break
+            source = self.check_recall(source)
+        else:
+            reason = f"{target.label}重试 {MAX_PREVIEW_RETRIES} 次后仍无法确认红框或绿框，已收回{target.name}。"
+            if self._unreadable_preview is not None:
+                frame, details = self._unreadable_preview
+                self.rt.diagnostic("flower_preview", reason, image=frame, details=details)
+            raise PlacementError(reason)
         if preview.blocked:
             self.check_recall(source)
             return False
