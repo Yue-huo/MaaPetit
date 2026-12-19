@@ -9,6 +9,7 @@ from threading import Event
 import time
 import traceback
 from typing import TYPE_CHECKING, Any, TypeVar
+from maapetit.agent import video_annotations
 from maapetit.agent.debug_hud import debug_hud_scope, finish_scope as finish_debug_hud
 from maapetit.agent.performance import action_profile
 from maapetit.agent.message_log import message_scope
@@ -240,6 +241,9 @@ def agent_recognition(name: str) -> Callable[[type[_RecognitionT]], type[_Recogn
                             if session:
                                 session.wait()
                             if not session or generation == session.generation:
+                                box = result.box if isinstance(result, CustomRecognition.AnalyzeResult) else result
+                                if box is not None:
+                                    video_annotations.publish_frame_boxes(argv.image, (box,))
                                 return result
                             captured = session.controller.post_screencap().wait()
                             if not captured.succeeded:

@@ -26,6 +26,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from maapetit.agent import video_annotations
 from maapetit.agent.img_types import Frame
 from maapetit.agent.coastal_ai import get_fish_detector
 from maapetit.agent.coastal_vision import FishShadow, PLAYER_SCREEN_CENTER
@@ -268,6 +269,7 @@ def analyze_bazaar_bridge(
     )
 
 
+@video_annotations.show_boxes
 def detect_bazaar_canal_fish(
     bgr: Frame,
     *,

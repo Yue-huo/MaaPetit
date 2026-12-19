@@ -773,7 +773,10 @@ mod tests {
             )
             .with_jobs(
                 2,
-                vec![ReportJob::new(1, None)],
+                vec![ReportJob::new(
+                    1,
+                    BuiltinTask::named("fishing_bazaar_bridge"),
+                )],
                 vec![ReportJob::new(2, BuiltinTask::named("claim_mail"))],
             )
         }

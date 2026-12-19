@@ -59,14 +59,20 @@ function dailyBusy() {
   return dailyReservations > 0 || useAppStore.getState().instances.some((instance) => instance.isRunning);
 }
 
-async function stop(destroy = false, cause?: 'failed' | 'explorationRestart') {
+type CleanupCause = 'failed' | 'completed';
+
+function cleanupAction(cause?: CleanupCause) {
+  if (cause === 'completed') return 'collect';
+  if (!active) return cause === 'failed' ? 'preparationFailed' : 'preparationCancelled';
+  // While the preference stays enabled, releasing the window is temporary.
+  return useExplorationStore.getState().enabled ? 'explorationRestart' : 'stop';
+}
+
+async function stop(destroy = false, cause?: CleanupCause) {
   if (!created) return;
   // Await the Python action's finally blocks (input release and overlay close)
   // before allowing a daily controller to acquire the window.
-  const action = active
-    ? (cause === 'explorationRestart' ? cause : 'stop')
-    : (cause === 'failed' ? 'preparationFailed' : 'preparationCancelled');
-  if (pendingRun && !await stopInstanceTasks(instanceId, pendingRun, action)) {
+  if (pendingRun && !await stopInstanceTasks(instanceId, pendingRun, cleanupAction(cause))) {
     throw new Error(i18n.t('residentAssist.error.stopTimeout'));
   }
   active = false;
@@ -132,7 +138,7 @@ async function reconcile() {
       // The game window can close while the user still wants assistance on
       // the next launch. Keep the preference enabled and wait for reconnection.
       useExplorationStore.setState({ status: 'stopping', error: '' });
-      await stop(true);
+      await stop(true, 'completed');
       useExplorationStore.setState({ status: 'paused' });
       return;
     }
@@ -142,7 +148,7 @@ async function reconcile() {
     if (useExplorationStore.getState().status !== 'running') useExplorationStore.setState({ status: 'running' });
     return;
   }
-  if (active) await stop(false, 'explorationRestart');
+  if (active) await stop();
   const currentRevision = revision;
   const check = () => {
     if (!useExplorationStore.getState().enabled || dailyBusy() || revision !== currentRevision) throw new Superseded();

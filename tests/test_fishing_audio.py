@@ -158,7 +158,7 @@ class KnockGateTests(unittest.TestCase):
     def test_silence_starts_after_landing_delay(self) -> None:
         monitor = _FakeMonitor()
         clock = _Clock(100.0)
-        gate = self._gate(monitor, clock)
+        gate = self._gate(monitor, clock, silence_seconds=6.0)
         self.assertTrue(gate.available)
         clock.now = 106.8
         self.assertLess(gate.silent_seconds(), 6.0)
@@ -176,7 +176,7 @@ class KnockGateTests(unittest.TestCase):
     def test_knock_after_landing_resets_silence_and_protects(self) -> None:
         monitor = _FakeMonitor()
         clock = _Clock(100.0)
-        gate = self._gate(monitor, clock)
+        gate = self._gate(monitor, clock, silence_seconds=6.0)
         monitor.add(101.2)
         clock.now = 102.0
         self.assertEqual(gate.knocks(), 1)
@@ -222,7 +222,7 @@ class KnockGateTests(unittest.TestCase):
     def test_long_gap_restarts_silence_but_keeps_landing_floor(self) -> None:
         monitor = _FakeMonitor()
         clock = _Clock(100.0)
-        gate = self._gate(monitor, clock)
+        gate = self._gate(monitor, clock, silence_seconds=6.0)
         clock.now = 110.0  # loop paused (focus lost) for 10 s
         self.assertLess(gate.silent_seconds(), 6.0)
         # The landing floor is still 100.9 s, so a knock right after the pause is
@@ -511,11 +511,11 @@ class KnockOptionWiringTests(unittest.TestCase):
         self.assertNotIn("advanced", wait_opt)  # follows other sub-option inputs
         second = wait_opt["inputs"][0]
         self.assertEqual(second["name"], "seconds")
-        self.assertEqual(second["default"], "6")
+        self.assertEqual(second["default"], "8")
         self.assertEqual(second["pipeline_type"], "int")
         import re as _re
         pattern = _re.compile(second["verify"])
-        for value in ("4", "6", "10", "20"):
+        for value in ("4", "6", "8", "10", "20"):
             self.assertIsNotNone(pattern.fullmatch(value), value)
         for value in ("0", "3", "21", "99", "abc", "6.5"):
             self.assertIsNone(pattern.fullmatch(value), value)
@@ -539,7 +539,9 @@ class KnockOptionWiringTests(unittest.TestCase):
         )
         default = pipeline["MaaPetit_InlandLakeFishing"]["custom_action_param"]
         self.assertIs(default["knock_sound_gate"], False)
-        self.assertEqual(default["knock_silence_seconds"], 6.0)
+        self.assertEqual(default["knock_silence_seconds"], 8.0)
+        # The runtime fallback constant must match the UI/pipeline default.
+        self.assertEqual(fa.KNOCK_SILENCE_SECONDS, 8.0)
 
     def test_aim_result_has_default_release_timestamp(self) -> None:
         from maapetit.agent.coastal_vision import AimResult

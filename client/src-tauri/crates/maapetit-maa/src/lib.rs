@@ -8,7 +8,7 @@ pub use no_catch::{FishingScene, NoCatch};
 mod commands;
 mod events;
 mod stop;
-pub use stop::{StopReason, StopSignal};
+pub use stop::{StopReason, StopSignal, EXPLORATION_INSTANCE_ID};
 mod mxu_actions;
 mod screenshot_service;
 mod stream;

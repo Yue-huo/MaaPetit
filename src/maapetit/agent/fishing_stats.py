@@ -20,6 +20,7 @@ from maapetit.agent.runtime_paths import data_directory
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -2290,3 +2291,97 @@ class FishingSessionTracker:
             ended_at=now_dt.isoformat(timespec="seconds"),
             advance_hourly=False,
         )
+
+
+@dataclass(frozen=True)
+class TodayFishingRecord:
+    """Read-only snapshot of one game day's fishing statistics for a single account."""
+
+    day_key: str
+    account_key: str
+    fish: dict[str, int]
+    radiant_fish: dict[str, int]
+    non_radiant_fish: dict[str, int]
+    unidentified_catches: int
+    session_count: int
+
+    @property
+    def has_records(self) -> bool:
+        return bool(self.non_radiant_fish)
+
+    @property
+    def total_non_radiant(self) -> int:
+        return sum(self.non_radiant_fish.values())
+
+
+def load_today_fishing_record(
+    account_key: str | None = None,
+    day_key: str | None = None,
+    root: Path | None = None,
+) -> TodayFishingRecord:
+    """Load a read-only fishing record for `account_key` on `day_key` (defaults to current 06:00 game day).
+
+    Never mutates or migrates the ledger file on disk. Backward-compatible with legacy
+    schema v1 ledgers that omit `radiant_fish`.
+    """
+    resolved_day = str(day_key).strip() if day_key else server_day_key()
+    if account_key is None:
+        resolved_account = "default"
+    else:
+        resolved_account = normalize_account_key(account_key)
+
+    empty = TodayFishingRecord(
+        day_key=resolved_day,
+        account_key=resolved_account,
+        fish={},
+        radiant_fish={},
+        non_radiant_fish={},
+        unidentified_catches=0,
+        session_count=0,
+    )
+
+    path = stats_path(root, resolved_account)
+    doc = read_json(path, default=None)
+    if not isinstance(doc, dict):
+        return empty
+    days = doc.get("days")
+    if not isinstance(days, dict):
+        return empty
+    day_doc = days.get(resolved_day)
+    if not isinstance(day_doc, dict):
+        return empty
+
+    fish_map = _sanitize_fish_map(day_doc.get("fish"))
+    radiant_map = _sanitize_fish_map(day_doc.get("radiant_fish"))
+
+    # Backward-compatible fallback: if day-level radiant_fish is absent,
+    # aggregate from session entries without mutating the file.
+    sessions = day_doc.get("sessions")
+    session_list = sessions if isinstance(sessions, list) else []
+    if not radiant_map and session_list:
+        for entry in session_list:
+            if not isinstance(entry, dict):
+                continue
+            for fname, qty in _sanitize_fish_map(entry.get("radiant_fish")).items():
+                radiant_map[fname] = radiant_map.get(fname, 0) + qty
+
+    non_radiant: dict[str, int] = {}
+    for fname, qty in fish_map.items():
+        net = max(0, qty - radiant_map.get(fname, 0))
+        if net > 0:
+            non_radiant[fname] = net
+
+    summary = day_doc.get("summary")
+    summary_dict = summary if isinstance(summary, dict) else {}
+    unidentified = max(0, int(summary_dict.get("unidentified_catches") or 0))
+    session_count = max(0, int(summary_dict.get("sessions") or len(session_list)))
+
+    return TodayFishingRecord(
+        day_key=resolved_day,
+        account_key=resolved_account,
+        fish=fish_map,
+        radiant_fish=radiant_map,
+        non_radiant_fish=non_radiant,
+        unidentified_catches=unidentified,
+        session_count=session_count,
+    )

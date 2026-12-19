@@ -1571,8 +1571,8 @@
         {
           "name": "seconds",
           "label": "$option.InlandLakeFishing_KnockSoundWait.input.seconds.label",
-          "default": "6",
-          "placeholder": "6",
+          "default": "8",
+          "placeholder": "8",
           "pipeline_type": "int",
           "verify": "^(?:[4-9]|1[0-9]|20)$",
           "pattern_msg": "$option.InlandLakeFishing_KnockSoundWait.input.seconds.pattern_msg"

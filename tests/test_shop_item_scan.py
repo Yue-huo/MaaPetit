@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from concurrent.futures import Future
 from contextlib import contextmanager
+import threading
 from types import SimpleNamespace
 import tempfile
 import unittest
@@ -40,8 +41,24 @@ _DETECTED_CARD_CENTERS = [
 ]
 
 
+class _FakeClock:
+    """Deterministic monotonic clock driven by _FakeRuntime.sleep."""
+
+    def __init__(self) -> None:
+        self._now_us = 0
+
+    def now(self) -> float:
+        return self._now_us / 1_000_000.0
+
+    def advance(self, seconds: float) -> None:
+        delta = max(0.0, float(seconds))
+        self._now_us += round(delta * 1_000_000)
+
+
 class _FakeRuntime:
     """Records key actions and serves canned OCR hits; clock advances on sleep."""
+
+    _active_clock: _FakeClock | None = None
 
     def __init__(self, texts=("购买",), on_ocr=None):
         self.stopped = False
@@ -66,7 +83,11 @@ class _FakeRuntime:
         return True
 
     def sleep(self, seconds):
-        self.sleeps.append(float(seconds))
+        duration = float(seconds)
+        self.sleeps.append(duration)
+        clock = self._active_clock
+        if clock is not None:
+            clock.advance(duration)
 
     def log(self, text, **kwargs):
         self.logs.append(str(text))
@@ -172,6 +193,15 @@ class ShopItemScanTests(unittest.TestCase):
 
     def setUp(self):
         """Default catalog check accepts all names; individual tests override it."""
+        self._clock = _FakeClock()
+        _FakeRuntime._active_clock = self._clock
+        self.addCleanup(setattr, _FakeRuntime, "_active_clock", None)
+        self.monotonic_patch = patch(
+            "maapetit.agent.shop_item_scan.time.monotonic",
+            side_effect=self._clock.now,
+        )
+        self.monotonic_patch.start()
+        self.addCleanup(self.monotonic_patch.stop)
         self.catalog_patch = patch(
             "maapetit.agent.shop_item_scan.check_shop_item_catalog_item",
             return_value=True,
@@ -553,10 +583,13 @@ class ShopItemScanTests(unittest.TestCase):
     def test_catalog_partial_failure_preserves_confirmed_short_names(self):
         """Keeps confirmed items and applies fallback only to unconfirmed names."""
         rt = _FakeRuntime()
+        short_checked = threading.Event()
         def catalog(name, **kwargs):
             if name == "短":
+                short_checked.set()
                 return True
             if name == "测试商品A":
+                short_checked.wait(timeout=2.0)
                 raise AggregatorConnectionError("offline")
             return True
         self.catalog_mock.side_effect = catalog

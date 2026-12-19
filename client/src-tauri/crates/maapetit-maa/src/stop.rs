@@ -1,8 +1,11 @@
+pub const EXPLORATION_INSTANCE_ID: &str = "maapetit-exploration";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum StopReason {
     #[default]
     User,
+    /// Temporary release for settings, daily work or an update.
     ExplorationRestart,
     PreparationFailed,
     PreparationCancelled,

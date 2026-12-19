@@ -428,6 +428,7 @@ _OCR_FISH_ALIASES: dict[str, str] = {
     "彩石旁鲏": "彩石鳑鲏",
     "彩石旁皱": "彩石鳑鲏",
     "彩虹鳞": "彩虹鱥",
+    "彩虹鱊": "彩虹鱥",
     # BWIKI / GameNavi former-beta Chinese variant names
     "黄金鲽鱼": "黄金蝶鱼",
     "彩虹鳅": "彩虹鱥",

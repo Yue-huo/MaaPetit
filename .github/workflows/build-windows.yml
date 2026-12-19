@@ -256,8 +256,7 @@ jobs:
     if: >-
       !cancelled() &&
       needs.prepare.outputs.should_build == 'true' &&
-      needs.publish.outputs.published == 'true' &&
-      needs.macos.result != 'cancelled'
+      needs.publish.outputs.published == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -284,7 +283,7 @@ jobs:
             --repo "$GITHUB_REPOSITORY" --clobber
       - name: Schedule delayed macOS retry when both runner pools are exhausted
         if: >-
-          needs.macos.result == 'failure' &&
+          !cancelled() &&
           needs.macos.outputs.primary_built != 'true' &&
           needs.macos.outputs.fallback_built != 'true' &&
           needs.macos.outputs.primary_acquired != 'true' &&

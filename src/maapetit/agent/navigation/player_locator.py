@@ -23,6 +23,7 @@ from typing import Any
 import cv2
 import numpy as np
 
+from maapetit.agent import video_annotations
 from maapetit.agent.game_view import (
     clamp_hs,
     desquash_frame,
@@ -421,10 +422,15 @@ def detect_map_player_poses(
         poses = _detect_map_player_poses_core(
             nat, apply_ui_mask=apply_ui_mask, min_area=min_area, max_area=max_area, horizontal_scale=hs,
         )
-        return [_squash_pose(p, hs) for p in poses]
-    return _detect_map_player_poses_core(
-        bgr, apply_ui_mask=apply_ui_mask, min_area=min_area, max_area=max_area, horizontal_scale=1.0,
-    )
+        poses = [_squash_pose(p, hs) for p in poses]
+    else:
+        poses = _detect_map_player_poses_core(
+            bgr, apply_ui_mask=apply_ui_mask, min_area=min_area, max_area=max_area, horizontal_scale=1.0,
+        )
+    # Panorama coordinates cannot be drawn on the live game frame.
+    if apply_ui_mask is not False:
+        video_annotations.publish_frame_boxes(bgr, (pose.bbox for pose in poses))
+    return poses
 
 
 def detect_map_player_pose(

@@ -2355,7 +2355,7 @@ def plan_coastal_contour_2d(
 
     tx_full, ty_full = _march_arc(eff_look_px)
     px_far, py_far = _march_arc(max(eff_look_px, float(preview_px)))
-    video_annotations.publish("path", [player_xy, (tx_full, ty_full), (px_far, py_far)])
+    video_annotations.publish_route(player_xy, (tx_full, ty_full), (px_far, py_far))
 
     bearing_deg = math.degrees(math.atan2(tx_full - float(player_xy[0]), float(player_xy[1]) - ty_full))
     preview_bearing_deg = math.degrees(math.atan2(px_far - float(player_xy[0]), float(player_xy[1]) - py_far))
@@ -2505,6 +2505,7 @@ def _has_nearby_bullseye_beacon(
 
 
 @timed_fn("recognition")
+@video_annotations.show_boxes
 def detect_fish_shadows(
     bgr: Frame,
     *,

@@ -31,6 +31,21 @@ pub fn check_entry(project: &AppConfigState, entry: &str, group: bool) -> Result
     Ok(())
 }
 
+/// Resolve `(usage_telemetry, coastal_samples)` with the same default-on rules as the frontend
+/// (`helpImproveCoastalSamples ?? true`, `helpImproveUsageTelemetry ?? helpImproveCoastalSamples ?? true`).
+fn resolve_telemetry_switches(settings: &serde_json::Value, reports: bool) -> (bool, bool) {
+    if !reports {
+        return (false, false);
+    }
+    let coastal_samples = settings["helpImproveCoastalSamples"]
+        .as_bool()
+        .unwrap_or(true);
+    let usage_telemetry = settings["helpImproveUsageTelemetry"]
+        .as_bool()
+        .unwrap_or(coastal_samples);
+    (usage_telemetry, coastal_samples)
+}
+
 /// Only the local project and user preferences can enable diagnostics or choose endpoints.
 fn environment(project: &AppConfigState, request: &mut TaskStart) {
     let snapshot = project.snapshot();
@@ -53,19 +68,11 @@ fn environment(project: &AppConfigState, request: &mut TaskStart) {
     });
     let reports =
         !cfg!(debug_assertions) && !version.contains("DEBUG") && !version.contains("-ci.");
+    let (usage_telemetry, coastal_samples) = resolve_telemetry_switches(settings, reports);
     for (key, enabled) in [
         ("PI_MAAPETIT_DEV_MODE", settings["devMode"] == true),
-        (
-            "PI_MAAPETIT_USAGE_TELEMETRY",
-            reports
-                && settings["helpImproveUsageTelemetry"]
-                    .as_bool()
-                    .unwrap_or(settings["helpImproveCoastalSamples"] == true),
-        ),
-        (
-            "PI_MAAPETIT_COASTAL_SAMPLES",
-            reports && settings["helpImproveCoastalSamples"] == true,
-        ),
+        ("PI_MAAPETIT_USAGE_TELEMETRY", usage_telemetry),
+        ("PI_MAAPETIT_COASTAL_SAMPLES", coastal_samples),
     ] {
         env.insert(key.into(), if enabled { "1" } else { "0" }.into());
     }
@@ -234,6 +241,80 @@ mod tests {
         };
         assert!(resolve_agents(Some(vec![tampered_args]), pi.get("agent")).is_err());
         assert!(resolve_agents(Some(vec![resolved[0].clone()]), None).is_err());
+    }
+
+    #[test]
+    fn telemetry_switches_default_enabled_and_respect_explicit_opt_out() {
+        // Missing keys (fresh install or legacy config before saving settings) default to enabled.
+        assert_eq!(
+            resolve_telemetry_switches(&serde_json::json!({}), true),
+            (true, true)
+        );
+        assert_eq!(
+            resolve_telemetry_switches(&serde_json::Value::Null, true),
+            (true, true)
+        );
+
+        // Legacy upgrade: usage telemetry inherits explicit coastal sample preference when unset.
+        assert_eq!(
+            resolve_telemetry_switches(
+                &serde_json::json!({ "helpImproveCoastalSamples": false }),
+                true,
+            ),
+            (false, false)
+        );
+        assert_eq!(
+            resolve_telemetry_switches(
+                &serde_json::json!({ "helpImproveCoastalSamples": true }),
+                true,
+            ),
+            (true, true)
+        );
+
+        // Independent toggles are respected when both or either are explicitly configured.
+        assert_eq!(
+            resolve_telemetry_switches(
+                &serde_json::json!({
+                    "helpImproveUsageTelemetry": false,
+                    "helpImproveCoastalSamples": true,
+                }),
+                true,
+            ),
+            (false, true)
+        );
+        assert_eq!(
+            resolve_telemetry_switches(
+                &serde_json::json!({
+                    "helpImproveUsageTelemetry": true,
+                    "helpImproveCoastalSamples": false,
+                }),
+                true,
+            ),
+            (true, false)
+        );
+        assert_eq!(
+            resolve_telemetry_switches(
+                &serde_json::json!({ "helpImproveUsageTelemetry": false }),
+                true,
+            ),
+            (false, true)
+        );
+
+        // Non-release builds force both off regardless of settings.
+        assert_eq!(
+            resolve_telemetry_switches(&serde_json::json!({}), false),
+            (false, false)
+        );
+        assert_eq!(
+            resolve_telemetry_switches(
+                &serde_json::json!({
+                    "helpImproveUsageTelemetry": true,
+                    "helpImproveCoastalSamples": true,
+                }),
+                false,
+            ),
+            (false, false)
+        );
     }
 }
 

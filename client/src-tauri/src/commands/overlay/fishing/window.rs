@@ -95,7 +95,7 @@ fn create_overlay_window_for_coordinator(app: &AppHandle) {
     let _ = window.set_ignore_cursor_events(true);
 }
 
-fn apply_plan(plan: Plan<'_>, window: &WebviewWindow, applied_capture: &mut Option<bool>) {
+fn apply_plan(mut plan: Plan<'_>, window: &WebviewWindow, applied_capture: &mut Option<bool>) {
     if !plan.is_current() {
         return;
     }
@@ -112,7 +112,29 @@ fn apply_plan(plan: Plan<'_>, window: &WebviewWindow, applied_capture: &mut Opti
             position,
         } => {
             if show || *applied_capture != Some(anti_capture) {
-                configure_overlay_window(window, "fishing_overlay", anti_capture);
+                let applied = configure_overlay_window(window, "fishing_overlay", anti_capture);
+                if anti_capture && !applied {
+                    *applied_capture = None;
+                    let notify = plan.capture_failed(Instant::now());
+                    if !plan.is_current() {
+                        return;
+                    }
+                    let hidden = hide_window(window);
+                    if notify {
+                        let _ = window
+                            .app_handle()
+                            .emit("fishing-overlay-capture-failed", ());
+                    }
+                    if !hidden {
+                        let _ = window.destroy();
+                        return;
+                    }
+                    plan.complete(
+                        |_| false,
+                        |config| window.emit("fishing-overlay-config", config).is_ok(),
+                    );
+                    return;
+                }
                 *applied_capture = Some(anti_capture);
             }
             if let Some((w, h)) = resize {

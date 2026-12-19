@@ -17,6 +17,7 @@ from typing import Any, Callable, Literal, Sequence
 
 from maa.custom_action import CustomAction
 
+from maapetit.agent import video_annotations
 from maapetit.agent.client_config import parse_custom_param
 from maapetit.agent.daily.catalog import (
     DEFAULT_DIALOGUE_CHOICE_BLACKLIST,
@@ -552,6 +553,7 @@ def _detector_choice_pills(detector, frame) -> tuple[tuple[int, int, int, int], 
     return ()
 
 
+@video_annotations.show_boxes
 def collect_dialogue_choices(
     runtime,
     detector,

@@ -74,7 +74,10 @@ vi.mock('@/components/FishingProfitCard', () => ({
   FishingProfitCard: (props: { title: string; emptyHint: string }) =>
     React.createElement('section', { title: props.emptyHint }, props.title),
 }));
-vi.mock('@/components/HarvestOverviewPanel', () => ({ HarvestOverviewPanel: () => null }));
+vi.mock('@/components/HarvestOverviewPanel', () => ({
+  HarvestOverviewPanel: ({ speciesQuery }: { speciesQuery: string }) =>
+    React.createElement('output', { 'data-query': speciesQuery }),
+}));
 vi.mock('@/components/HarvestReportPanel', () => ({ HarvestReportPanel: () => null }));
 vi.mock('@/components/FishingReportPanel', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/components/FishingReportPanel')>();
@@ -100,11 +103,12 @@ const UNKNOWN_FISH = '测试未知鱼';
 let root: Root | undefined;
 type Dom = ReturnType<typeof makeWorkbenchDom>;
 
-async function renderPage(language: string): Promise<Dom> {
+async function renderPage(language: string, storage?: Pick<Storage, 'getItem' | 'setItem'>): Promise<Dom> {
   setLocaleLanguage(language);
   const dom = makeWorkbenchDom();
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('document', dom.document);
+  if (storage) Object.assign(dom.document.defaultView, { localStorage: storage });
   vi.stubGlobal('window', dom.document.defaultView);
   const { createRoot } = await import('react-dom/client');
   const container = dom.document.body.appendChild(dom.document.createElement('div'));
@@ -202,6 +206,48 @@ afterEach(async () => {
   root = undefined;
   vi.unstubAllGlobals();
   setLocaleLanguage('zh-CN');
+});
+
+describe('TaskStatsPage navigation', () => {
+  it('restores both tab levels on a new window, independent of locale and layout', async () => {
+    const saved = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => saved.get(key) ?? null,
+      setItem: (key: string, value: string) => { saved.set(key, value); },
+    };
+    const first = await renderPage('zh-CN', storage);
+    await React.act(async () => buttonByText(first, '总览')!.click());
+    await React.act(async () => buttonByText(first, '捕虫报告')!.click());
+    await React.act(async () => root!.unmount());
+    fixture.isMobile = true;
+    const next = await renderPage('en-US', storage);
+    expect(buttonByText(next, 'Overview')?.getAttribute('aria-selected')).toBe('true');
+    const selected = next.document.body.elements('button')
+      .filter(el => el.getAttribute('aria-selected') === 'true')
+      .map(el => el.getAttribute('data-mp-tab-id'));
+    expect(selected).toEqual(['overview', 'insect']);
+  });
+
+  it('keeps searches local to each report and restores them on return', async () => {
+    const dom = await renderPage('zh-CN');
+    await React.act(async () => buttonByText(dom, '总览')!.click());
+    await React.act(async () => dom.document.body.elements('input')[0].input(KNOWN_FISH));
+    await React.act(async () => buttonByText(dom, '赶海报告')!.click());
+    expect(dom.document.body.elements('output')[0].getAttribute('data-query')).toBe('');
+    const fish = dom.document.body.elements('button').find(el => el.getAttribute('data-mp-tab-id') === 'fish');
+    await React.act(async () => fish!.click());
+    expect(dom.document.body.elements('input')[0].value).toBe(KNOWN_FISH);
+  });
+
+  it('falls back on unknown values and remains usable when storage is blocked', async () => {
+    const dom = await renderPage('zh-CN', {
+      getItem: () => 'retired-tab',
+      setItem: () => { throw new Error('storage denied'); },
+    });
+    expect(buttonByText(dom, '日报')?.getAttribute('aria-selected')).toBe('true');
+    await React.act(async () => buttonByText(dom, '赶海报告')!.click());
+    expect(buttonByText(dom, '赶海报告')?.getAttribute('aria-selected')).toBe('true');
+  });
 });
 
 describe('TaskStatsPage localization', () => {

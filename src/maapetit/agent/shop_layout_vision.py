@@ -14,6 +14,7 @@ from typing import Any, Sequence
 import cv2
 import numpy as np
 
+from maapetit.agent import video_annotations
 from maapetit.agent.img_types import Frame
 from maapetit.paths import app_root
 
@@ -94,7 +95,7 @@ def detect_coin_centers(
     if 0 < h_scale < 1.0 and 0 < v_scale < 1.0:
         scales.append((h_scale, v_scale))
 
-    candidates: list[tuple[float, int, int, int]] = []
+    candidates: list[tuple[float, int, int, int, tuple[int, int, int, int]]] = []
     for sx, sy in scales:
         tw = max(4, int(round(coin.shape[1] * sx)))
         th = max(4, int(round(coin.shape[0] * sy)))
@@ -112,17 +113,21 @@ def detect_coin_centers(
             score = float(result[y, x])
             cx = int(round(float(x) + search_left + tw / 2.0))
             cy = int(round(float(y) + search_top + th / 2.0))
-            candidates.append((score, cx, cy, radius))
+            box = (int(x) + search_left, int(y) + search_top, tw, th)
+            candidates.append((score, cx, cy, radius, box))
 
     # 抑制同一金币在相邻像素/不同缩放下的重复峰值。
     accepted: list[tuple[int, int, int]] = []
-    for _score, cx, cy, radius in sorted(candidates, key=lambda item: item[0], reverse=True):
+    boxes = []
+    for _score, cx, cy, radius, box in sorted(candidates, key=lambda item: item[0], reverse=True):
         if any(
             (cx - ax) ** 2 + (cy - ay) ** 2 <= max(radius, ar) ** 2
             for ax, ay, ar in accepted
         ):
             continue
         accepted.append((cx, cy, radius))
+        boxes.append(box)
+    video_annotations.publish_frame_boxes(frame, boxes)
     return sorted(((cx, cy) for cx, cy, _ in accepted), key=lambda point: (point[1], point[0]))
 
 

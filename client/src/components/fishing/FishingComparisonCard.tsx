@@ -1,3 +1,4 @@
+import { useStatsTab } from '@/hooks/useStatsTab';
 import { useMemo, useState } from 'react';
 import clsx from 'clsx';
 import { useTranslation } from 'react-i18next';
@@ -28,7 +29,6 @@ import {
 import { SelectDropdown } from '@/components/ui/SelectDropdown';
 import { Segmented } from '@/components/ui/FeaturePage';
 
-type CompareTab = 'sessions' | 'versions';
 type ModeFilterKey = 'all' | FishingMode;
 
 function formatOne(n: number): string {
@@ -93,7 +93,7 @@ export function FishingComparisonCard({
   const modeShort = (mode: FishingMode) =>
     t(`stats.fishing.modes.${mode}.shortLabel`);
 
-  const [tab, setTab] = useState<CompareTab>('sessions');
+  const [tab, setTab] = useStatsTab('comparison', ['sessions', 'versions'], 'sessions');
   const [modeFilter, setModeFilter] = useState<ModeFilterKey>('all');
   const [selectedAId, setSelectedAId] = useState<string | null>(null);
   const [selectedBId, setSelectedBId] = useState<string | null>(null);

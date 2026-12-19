@@ -327,7 +327,7 @@
       "record_harvest": true,
       "align_camera": true,
       "knock_sound_gate": false,
-      "knock_silence_seconds": 6.0
+      "knock_silence_seconds": 8.0
     },
     "timeout": 7200000
   },
@@ -447,5 +447,17 @@
       "game_id": "",
       "data_dir": ""
     }
+  },
+  "MaaPetit_GlenAutoSelectDailyFish": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "maapetit.glen_auto_select_daily_fish",
+    "custom_action_param": {
+      "quota_mode": "today_quota",
+      "exclude_undonated": true,
+      "exclude_radiant": true,
+      "reserve_count": 1
+    },
+    "timeout": 600000
   }
 }

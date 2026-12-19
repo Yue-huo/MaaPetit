@@ -1,3 +1,4 @@
+import { useStatsTab } from '@/hooks/useStatsTab';
 import {
   lazy,
   Suspense,
@@ -78,7 +79,6 @@ import {
   SCOPE_ORDER,
   sumDaysCatches,
   type FishingChartMetric,
-  type FishingTimeScope,
 } from '@/utils/fishingDashboard';
 import { FishAvatar } from './fishing/FishAvatar';
 import { FishingEmptyIllustration, FishingHeaderBackdrop, RarityStarPill } from './fishing/FishingCuteDecor';
@@ -230,7 +230,6 @@ export function formatDateTime(iso?: string | null): string {
 
 type ChartMetric = FishingChartMetric;
 type ModeFilter = 'all' | FishingMode;
-type LeftChartView = 'calendar' | 'trend' | 'hourly';
 
 /** Monday-first weekday headers in the active UI language (Chinese keeps 一…日). */
 function weekdayLabels(): string[] {
@@ -339,8 +338,8 @@ export function FishingReportPanel({
     if (onSelectedDayChange) onSelectedDayChange(next);
     else setInternalSelectedDay(next);
   };
-  const [timeScope, setTimeScope] = useState<FishingTimeScope>('month');
-  const [leftView, setLeftView] = useState<LeftChartView>('calendar');
+  const [timeScope, setTimeScope] = useStatsTab('scope', SCOPE_ORDER, 'month');
+  const [leftView, setLeftView] = useStatsTab('chart', ['calendar', 'trend', 'hourly'], 'calendar');
   const [metric, setMetric] = useState<ChartMetric>('catches');
   const [hourlyMetric, setHourlyMetric] = useState<'catches' | 'rate'>('catches');
   const [fishFilter, setFishFilter] = useState<string>('all');

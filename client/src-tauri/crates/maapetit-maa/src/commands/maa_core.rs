@@ -1159,7 +1159,7 @@ fn stop_matching(
             Client(id, User) => r.id == id,
             Client(id, StopReason::ExplorationRestart) => {
                 // A late settings change must not turn an already reported failure into a silent stop.
-                instance_id == "maapetit-exploration"
+                instance_id == crate::EXPLORATION_INSTANCE_ID
                     && r.id == id
                     && i.task_run_state.overall_status.as_deref() == Some("Running")
             }

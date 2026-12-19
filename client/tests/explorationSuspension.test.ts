@@ -87,6 +87,7 @@ import {
   explorationOwnsWindow,
   initializeExploration,
   queueWindowWork,
+  reserveDailyWindow,
   resumeExplorationAfterUpdate,
   setExplorationEnabled,
   suspendExplorationForUpdate,
@@ -96,6 +97,52 @@ import {
 import { EXPLORATION_INSTANCE_ID } from '@/types/exploration';
 
 const status = () => useExplorationStore.getState().status;
+
+it('only collects an assist that completed after losing the game window', async () => {
+  const ended = { isRunning: false, taskRunState: { overallStatus: 'Succeeded' } };
+  mocks.getAllStates.mockResolvedValue({ instances: { [EXPLORATION_INSTANCE_ID]: ended } });
+  try {
+    initializeExploration(true);
+    await queueWindowWork(async () => {});
+    expect(status()).toBe('running');
+    initializeExploration(true);
+    await queueWindowWork(async () => {});
+    expect(status()).toBe('paused');
+    expect(mocks.stopInstanceTasks).toHaveBeenCalledWith(EXPLORATION_INSTANCE_ID, 'assist-run', 'collect');
+  } finally {
+    setExplorationEnabled(false);
+    await queueWindowWork(async () => {});
+    mocks.getAllStates.mockResolvedValue(null);
+    vi.clearAllMocks();
+  }
+});
+
+it('releases a running assist silently for daily work and updates, then honors manual stop', async () => {
+  mocks.getAllStates.mockResolvedValue({ instances: { [EXPLORATION_INSTANCE_ID]: { isRunning: true } } });
+  try {
+    initializeExploration(true);
+    await queueWindowWork(async () => {});
+    const release = await reserveDailyWindow();
+    release();
+    expect(mocks.stopInstanceTasks).toHaveBeenLastCalledWith(EXPLORATION_INSTANCE_ID, expect.any(String), 'explorationRestart');
+    initializeExploration(true);
+    await queueWindowWork(async () => {});
+    mocks.stopInstanceTasks.mockClear();
+    expect(await suspendExplorationForUpdate()).toBe(true);
+    expect(mocks.stopInstanceTasks).toHaveBeenCalledWith(EXPLORATION_INSTANCE_ID, expect.any(String), 'explorationRestart');
+    resumeExplorationAfterUpdate();
+    await queueWindowWork(async () => {});
+    setExplorationEnabled(false);
+    await queueWindowWork(async () => {});
+    expect(mocks.stopInstanceTasks).toHaveBeenLastCalledWith(EXPLORATION_INSTANCE_ID, expect.any(String), 'stop');
+  } finally {
+    resumeExplorationAfterUpdate();
+    setExplorationEnabled(false);
+    await queueWindowWork(async () => {});
+    mocks.getAllStates.mockResolvedValue(null);
+    vi.clearAllMocks();
+  }
+});
 
 it('does not restart a running assist for queue power changes, but still applies game settings', async () => {
   mocks.getAllStates.mockResolvedValue({ instances: { [EXPLORATION_INSTANCE_ID]: { isRunning: true } } });

@@ -344,6 +344,13 @@ describe('creature album layout', () => {
     await click(button('handbook.creatureAlbum'));
     expect(dom.document.body.elements('details')).toHaveLength(27);
     expect(dom.document.body.elements('nav')).toHaveLength(0);
+    expect(button('handbook.albumDetailed').getAttribute('aria-pressed')).toBe('true');
+    const card = (id: string) => dom.document.body.elements('article').find((entry) => entry.getAttribute('data-creature-card') === id)!;
+    expect(text(card('43070'))).toContain('handbook.labels.winter · handbook.labels.day · handbook.labels.snow');
+    expect(text(card('41009'))).toContain('handbook.whereShort.home · handbook.labels.lowlake');
+    expect(text(card('41104'))).toContain('handbook.labels.gold');
+    expect(text(card('41104'))).toContain('handbook.labels.yearRound · handbook.labels.allDay');
+    expect(text(card('41104'))).toContain('handbook.coinsAmount');
     await click(button('album.star'));
     expect(dom.document.body.elements('details')).toHaveLength(7);
     const first = dom.document.body.elements('details')[0];
@@ -352,6 +359,13 @@ describe('creature album layout', () => {
     await click(mark);
     expect(mark.getAttribute('aria-pressed')).toBe('true');
     expect(text(first)).toContain('1 / 12');
+    expect(text(card('43118'))).not.toContain('handbook.labels.missing');
+    await click(button('handbook.albumCompact'));
+    expect(text(card('43118'))).not.toContain('handbook.coinsAmount');
+    expect(text(first)).toContain('1 / 12');
+    expect(button(/^09拟海螯虾/)).toBeDefined();
+    await click(button('handbook.albumDetailed'));
+    expect(text(card('43118'))).toContain('handbook.coinsAmount');
     await click(button(/^09拟海螯虾/));
     expect(button(/handbook\.planForCreature/)).toBeDefined();
     await escape();

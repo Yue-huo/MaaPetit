@@ -24,6 +24,7 @@ from typing import Any
 
 import cv2
 import numpy as np
+from maapetit.agent import video_annotations
 from maapetit.agent.img_types import Frame, MaskBool
 
 from .tree_chopping_vision import (
@@ -1065,6 +1066,7 @@ def _task_tiles(
         mask, windowed = _task_masks(hsv, lighting, light, soil_sv)
     n, labels, stats, cents = cv2.connectedComponentsWithStats(mask, connectivity=8)
     out: list[ForwardChopTile] = []
+    tile_boxes = []
     for i in range(1, n):
         area = int(stats[i, 4])
         if area < TASK_PARTIAL_MIN_AREA_PX or stats[i, 2] > TASK_MAX_BOX_PX[0] or stats[i, 3] > TASK_MAX_BOX_PX[1]:
@@ -1103,7 +1105,9 @@ def _task_tiles(
         else:
             continue  # Beside some other stretch of road, not this leg.
         x0 = int(stats[i, 0])
+        tile_boxes.append(stats[i, :4])
         out.append(ForwardChopTile((cx, cy), cx - float(ox), cy - float(oy), side, area, x0, x0 + int(stats[i, 2])))
+    video_annotations.publish_frame_boxes(hsv, tile_boxes)
     return tuple(sorted(out, key=lambda t: t.dy))
 
 

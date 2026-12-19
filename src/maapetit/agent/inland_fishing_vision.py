@@ -18,6 +18,7 @@ import math
 import cv2
 import numpy as np
 
+from maapetit.agent import video_annotations
 from maapetit.agent.adaptive_flick import bank_offset
 from maapetit.agent.coastal_ai import get_fish_detector
 from maapetit.agent.coastal_vision import (
@@ -149,6 +150,7 @@ def _normalize_water_for_fish_det(bgr: Frame, *, is_warm_sunset: bool) -> Frame:
     return np.clip(f * 1.42 + 14.0, 0.0, 255.0).astype(np.uint8)
 
 
+@video_annotations.show_boxes
 def detect_inland_fish_shadows(
     bgr: Frame,
     *,

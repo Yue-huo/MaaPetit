@@ -1,0 +1,153 @@
+{
+  "option": {
+    "GlenSell_QuotaMode": {
+      "type": "select",
+      "label": "$option.GlenSell_QuotaMode.label",
+      "description": "$option.GlenSell_QuotaMode.description",
+      "default_case": "today_quota",
+      "cases": [
+        {
+          "name": "today_quota",
+          "label": "$option.GlenSell_QuotaMode.case.today_quota",
+          "pipeline_override": {
+            "MaaPetit_GlenAutoSelectDailyFish": {
+              "custom_action_param": {
+                "quota_mode": "today_quota"
+              }
+            }
+          }
+        },
+        {
+          "name": "unlimited",
+          "label": "$option.GlenSell_QuotaMode.case.unlimited",
+          "pipeline_override": {
+            "MaaPetit_GlenAutoSelectDailyFish": {
+              "custom_action_param": {
+                "quota_mode": "unlimited"
+              }
+            }
+          }
+        },
+        {
+          "name": "all_species",
+          "label": "$option.GlenSell_QuotaMode.case.all_species",
+          "pipeline_override": {
+            "MaaPetit_GlenAutoSelectDailyFish": {
+              "custom_action_param": {
+                "quota_mode": "all_species"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "GlenSell_ExcludeUndonated": {
+      "type": "switch",
+      "label": "$option.GlenSell_ExcludeUndonated.label",
+      "description": "$option.GlenSell_ExcludeUndonated.description",
+      "default_case": "Yes",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "$option.common.on",
+          "pipeline_override": {
+            "MaaPetit_GlenAutoSelectDailyFish": {
+              "custom_action_param": {
+                "exclude_undonated": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "$option.common.off",
+          "pipeline_override": {
+            "MaaPetit_GlenAutoSelectDailyFish": {
+              "custom_action_param": {
+                "exclude_undonated": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "GlenSell_ExcludeRadiant": {
+      "type": "switch",
+      "label": "$option.GlenSell_ExcludeRadiant.label",
+      "description": "$option.GlenSell_ExcludeRadiant.description",
+      "default_case": "Yes",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "$option.common.on",
+          "pipeline_override": {
+            "MaaPetit_GlenAutoSelectDailyFish": {
+              "custom_action_param": {
+                "exclude_radiant": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "$option.common.off",
+          "pipeline_override": {
+            "MaaPetit_GlenAutoSelectDailyFish": {
+              "custom_action_param": {
+                "exclude_radiant": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "GlenSell_ReserveCount": {
+      "type": "input",
+      "label": "$option.GlenSell_ReserveCount.label",
+      "description": "$option.GlenSell_ReserveCount.description",
+      "inputs": [
+        {
+          "name": "reserve_count",
+          "label": "$option.GlenSell_ReserveCount.input.reserve_count.label",
+          "description": "$option.GlenSell_ReserveCount.input.reserve_count.description",
+          "default": "1",
+          "placeholder": "1",
+          "pipeline_type": "int",
+          "verify": "^(?:0|[1-9][0-9]{0,2})$",
+          "pattern_msg": "$option.GlenSell_ReserveCount.input.reserve_count.pattern_msg"
+        }
+      ],
+      "pipeline_override": {
+        "MaaPetit_GlenAutoSelectDailyFish": {
+          "custom_action_param": {
+            "reserve_count": "{reserve_count}"
+          }
+        }
+      }
+    }
+  },
+  "task": [
+    {
+      "name": "glen_auto_select_daily_fish",
+      "label": "$task.glen_auto_select_daily_fish.label",
+      "description": "$task.glen_auto_select_daily_fish.description",
+      "group": [
+        "routine"
+      ],
+      "default_check": false,
+      "entry": "MaaPetit_GlenAutoSelectDailyFish",
+      "controller": [
+        "petit_windows",
+        "petit_linux_gamescope",
+        "petit_linux_portal",
+        "petit_macos"
+      ],
+      "option": [
+        "GlenSell_QuotaMode",
+        "GlenSell_ExcludeUndonated",
+        "GlenSell_ExcludeRadiant",
+        "GlenSell_ReserveCount"
+      ]
+    }
+  ]
+}

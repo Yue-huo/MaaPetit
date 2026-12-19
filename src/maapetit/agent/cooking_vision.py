@@ -33,6 +33,7 @@ from typing import Literal, overload
 import cv2
 import numpy as np
 
+from maapetit.agent import video_annotations
 from maapetit.agent.daily.runtime import RESOURCE
 from maapetit.agent.game_view import (
     hud_roi,
@@ -759,6 +760,7 @@ class CookingVision:
                 return CookingHit("reward", (x + dx + pw // 2, y + dy + ph // 2), title, score)
         return None
 
+    @video_annotations.show_box
     def detect_cook_button(self, frame: Frame) -> CookStartButton | None:
         """Detect bottom-right `开始烹饪` (normal or HQ-tinted) or disabled `食材不足` button."""
         if not self.menu_ready or frame.ndim != 3:
@@ -834,6 +836,7 @@ class CookingVision:
             kind="insufficient",
         )
 
+    @video_annotations.show_box
     def detect_quantity_plus_button(
         self,
         frame: Frame,
@@ -921,6 +924,7 @@ class CookingVision:
 
         return best[2] if best is not None else None
 
+    @video_annotations.show_box
     def detect_quantity_slider_knob(
         self,
         frame: Frame,

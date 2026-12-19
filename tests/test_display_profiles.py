@@ -60,6 +60,30 @@ class TestDisplayProfiles(unittest.TestCase):
             tasker=SimpleNamespace(controller=controller, stopping=False),
         )
 
+    def test_empty_capture_retries_once_only_when_enabled(self):
+        from maapetit.agent.navigation.models import NavigationError
+
+        for enabled, attempts in ((False, 1), (True, 2)):
+            context = self.make_context(np.empty((0, 0, 3), dtype=np.uint8), None)
+            runtime = Runtime(context)
+            runtime.retry_empty_capture = enabled
+            runtime.sleep = Mock()
+            with self.assertRaisesRegex(NavigationError, "未获取到游戏画面"):
+                runtime.capture()
+            self.assertEqual(context.tasker.controller.post_screencap.call_count, attempts)
+
+    def test_failed_capture_ignores_stale_cache_and_retries(self):
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        context = self.make_context(frame, None)
+        controller = context.tasker.controller
+        controller.post_screencap.side_effect = [Mock(succeeded=False), Mock(succeeded=True)]
+        runtime = Runtime(context)
+        runtime.retry_empty_capture = True
+        runtime.sleep = Mock()
+        self.assertEqual(runtime.capture().shape, frame.shape)
+        runtime.sleep.assert_called_once_with(0.05)
+        self.assertEqual(controller.post_screencap.call_count, 2)
+
     def test_module_click_helpers_delegate_to_runtime_when_available(self):
         runtime = SimpleNamespace(
             _click_capture=object(),

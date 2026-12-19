@@ -7,15 +7,19 @@ by the annotation channel.
 """
 from __future__ import annotations
 
-from functools import lru_cache
+from collections.abc import Callable, Iterable
+from functools import lru_cache, wraps
 from itertools import islice
 import mmap
 import os
 import struct
 import sys
 import time
-from typing import Iterable
+from typing import TYPE_CHECKING, Protocol
 import zlib
+
+if TYPE_CHECKING:
+    from maapetit.agent.img_types import Frame
 
 # Each layer has an independent timestamp. A stale click must not get a new
 # lifetime just because a later recognition refreshed the boxes.
@@ -23,6 +27,51 @@ _LAYERS = {"boxes": (8, 4), "path": (520, 2), "click": (1032, 2), "keys": (1544,
 _HEADER = struct.Struct("<dII")
 _PULSE = struct.Struct("<d")
 _LIMIT = 24
+
+
+class _Boxed(Protocol):
+    @property
+    def box(self) -> tuple[int, int, int, int]: ...
+
+
+def publish_frame_boxes(frame: Frame | None, boxes: Iterable[Iterable[float]]) -> None:
+    """Crops, panoramas and enlarged OCR inputs use a different coordinate space."""
+    if getattr(frame, "shape", ())[:2] == (720, 1280):
+        publish("boxes", boxes)
+
+
+def show_boxes[**P, T: _Boxed](detect: Callable[P, list[T]]) -> Callable[P, list[T]]:
+    """Forward screen-space detections without rerunning the detector or copying frames."""
+    @wraps(detect)
+    def wrapped(*args: P.args, **kwargs: P.kwargs) -> list[T]:
+        hits = detect(*args, **kwargs)
+        # A new scan supersedes the previous one, even when it found nothing.
+        publish("boxes", (hit.box for hit in hits))
+        return hits
+
+    return wrapped
+
+
+def show_box[**P, T: _Boxed](detect: Callable[P, T | None]) -> Callable[P, T | None]:
+    """A missed UI probe must not erase the successful probe next to it."""
+    @wraps(detect)
+    def wrapped(*args: P.args, **kwargs: P.kwargs) -> T | None:
+        result = detect(*args, **kwargs)
+        if result is not None:
+            publish("boxes", (result.box,))
+        return result
+
+    return wrapped
+
+
+def publish_route(
+    start: tuple[float, float], target: tuple[float, float], preview: tuple[float, float], *, found: bool = True,
+) -> None:
+    """Omit the planner's unset (0, 0) points and clear the old route when guidance is lost."""
+    if not found or target == (0, 0):
+        publish("path", ())
+        return
+    publish("path", (start, target) if preview in ((0, 0), target) else (start, target, preview))
 
 
 def select_channel(tag: str | None) -> None:
@@ -57,7 +106,7 @@ def publish(layer: str, points: Iterable[Iterable[float]]) -> None:
     row = struct.Struct("<" + "i" * fields)
     try:
         payload = b"".join(row.pack(*map(round, p)) for p in islice(points, _LIMIT))
-    except (OverflowError, ValueError, struct.error):
+    except (OverflowError, TypeError, ValueError, struct.error):
         return
     block = _HEADER.pack(now, len(payload), zlib.crc32(payload)) + payload
     channel[offset:offset + len(block)] = block

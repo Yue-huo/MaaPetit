@@ -78,15 +78,50 @@ class TestMacPackaging(unittest.TestCase):
         self.assertIn("default: '14.0'", build_action)
         self.assertIn("MaaPetit-macOS-ARM64", build_action)
 
-        # build-macos.yml: primary macos-15 -> fallback macos-26 only when runner was not acquired
+        # build-macos.yml: primary macos-15 -> fallback macos-26 when it fails
+        # or is cancelled before acquiring a runner, but not on workflow cancellation.
         self.assertIn("runs-on: macos-15", macos_wf)
         self.assertIn("runs-on: macos-26", macos_wf)
         self.assertIn('echo "acquired=true" >> "$GITHUB_OUTPUT"', macos_wf)
-        self.assertIn("needs.build-primary.outputs.acquired != 'true'", macos_wf)
-        self.assertIn("needs.build-fallback.outputs.acquired != 'true'", macos_wf)
+        fallback_job = re.search(r"(?ms)^  build-fallback:\n(.*?)(?=^  \S|\Z)", macos_wf)
+        retry_job = re.search(r"(?ms)^  retry:\n(.*?)(?=^  \S|\Z)", macos_wf)
+        self.assertIsNotNone(fallback_job)
+        self.assertIsNotNone(retry_job)
+        assert fallback_job is not None
+        assert retry_job is not None
+        fallback_if = re.search(r"(?ms)^    if: >-\n(.*?)(?=^    runs-on:)", fallback_job.group(1))
+        retry_if = re.search(r"(?ms)^    if: >-\n(.*?)(?=^    runs-on:)", retry_job.group(1))
+        self.assertIsNotNone(fallback_if)
+        self.assertIsNotNone(retry_if)
+        assert fallback_if is not None
+        assert retry_if is not None
+        self.assertIn("!cancelled()", fallback_if.group(1))
+        self.assertIn(
+            "needs.build-primary.result == 'failure' || needs.build-primary.result == 'cancelled'",
+            fallback_if.group(1),
+        )
+        self.assertIn("needs.build-primary.outputs.acquired != 'true'", fallback_if.group(1))
+        self.assertIn("!cancelled()", retry_if.group(1))
+        for job in ("build-primary", "build-fallback"):
+            self.assertIn(
+                f"needs.{job}.result == 'failure' || needs.{job}.result == 'cancelled'",
+                retry_if.group(1),
+            )
+            self.assertIn(f"needs.{job}.outputs.acquired != 'true'", retry_if.group(1))
+        self.assertIn("inputs.attempt == '' || inputs.attempt == '1' || inputs.attempt == '2'", retry_if.group(1))
+        self.assertIn("sleep 300", retry_job.group(1))
+        self.assertIn("next_attempt=2", retry_job.group(1))
+        self.assertIn("next_attempt=3", retry_job.group(1))
         self.assertIn("gh workflow run build-macos.yml", macos_wf)
         self.assertIn("primary_built:", macos_wf)
         self.assertIn("fallback_built:", macos_wf)
+        publish_job = re.search(r"(?ms)^  publish:\n(.*?)(?=^  \S|\Z)", macos_wf)
+        self.assertIsNotNone(publish_job)
+        assert publish_job is not None
+        self.assertIn(
+            "needs.build-primary.outputs.built == 'true' || needs.build-fallback.outputs.built == 'true'",
+            publish_job.group(1),
+        )
         # In reusable workflows called from workflow_dispatch callers (build-windows.yml),
         # github.event_name is still 'workflow_dispatch', so gating must check publish_release directly.
         self.assertEqual(macos_wf.count("format('{0}', inputs.publish_release) != 'false'"), 2)
@@ -108,6 +143,26 @@ class TestMacPackaging(unittest.TestCase):
         self.assertIn("needs: [prepare, publish, macos]", macos_publish.group(1))
         self.assertIn("gh release upload", macos_publish.group(1))
         self.assertIn("gh workflow run build-macos.yml", macos_publish.group(1))
+        macos_publish_if = re.search(r"(?ms)^    if: >-\n(.*?)(?=^    runs-on:)", macos_publish.group(1))
+        self.assertIsNotNone(macos_publish_if)
+        assert macos_publish_if is not None
+        self.assertIn("!cancelled()", macos_publish_if.group(1))
+        self.assertNotIn("needs.macos.result != 'cancelled'", macos_publish_if.group(1))
+        retry_step = re.search(
+            r"(?ms)^      - name: Schedule delayed macOS retry when both runner pools are exhausted\n(.*?)(?=^      - name:)",
+            macos_publish.group(1),
+        )
+        self.assertIsNotNone(retry_step)
+        assert retry_step is not None
+        retry_step_if = re.search(r"(?ms)^        if: >-\n(.*?)(?=^        env:)", retry_step.group(1))
+        self.assertIsNotNone(retry_step_if)
+        assert retry_step_if is not None
+        self.assertIn("!cancelled()", retry_step_if.group(1))
+        self.assertNotIn("needs.macos.result", retry_step_if.group(1))
+        self.assertIn("needs.macos.outputs.primary_acquired != 'true'", retry_step_if.group(1))
+        self.assertIn("needs.macos.outputs.fallback_acquired != 'true'", retry_step_if.group(1))
+        self.assertIn("needs.macos.outputs.primary_built != 'true'", retry_step_if.group(1))
+        self.assertIn("needs.macos.outputs.fallback_built != 'true'", retry_step_if.group(1))
 
         # Integrity signing wiring stays intact across composite action, primary/fallback pools, and caller
         self.assertIn("INTEGRITY_SIGNING_KEY", build_action)

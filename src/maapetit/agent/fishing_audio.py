@@ -31,7 +31,7 @@ import numpy.typing as npt
 from maapetit.agent.game_audio import SAMPLE_RATE, AudioReader, GameAudioCapture
 
 #: A cast with no knock for this many seconds is treated as out of bite range.
-KNOCK_SILENCE_SECONDS: Final = 6.0
+KNOCK_SILENCE_SECONDS: Final = 8.0
 #: The cast flies and splashes for this long after mouse release; the silence
 #: timer starts once the bobber has landed and the splash sound is over.
 KNOCK_IGNORE_AFTER_RELEASE_S: Final = 0.9

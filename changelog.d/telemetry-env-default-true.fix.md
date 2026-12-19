@@ -1,0 +1,1 @@
+- 修复客户端配置未显式落盘 `helpImproveUsageTelemetry` / `helpImproveCoastalSamples` 时，任务运行环境将匿名功能与性能统计和视觉场景采样误判为关闭的问题，与界面默认开启及旧版偏好继承规则保持一致。

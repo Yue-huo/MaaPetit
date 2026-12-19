@@ -19,6 +19,7 @@ import cv2
 import numpy as np
 from maa.custom_action import CustomAction
 
+from maapetit.agent import video_annotations
 from maapetit.agent.fishing_stats import detect_account_key
 from maapetit.agent.img_types import Frame
 from maapetit.agent.redeem_codes import (
@@ -152,7 +153,9 @@ def _match_template_center(
     _, max_val, _, max_loc = cv2.minMaxLoc(res)
     if float(max_val) < threshold:
         return None
-    return (rx + int(max_loc[0]) + tw // 2, ry + int(max_loc[1]) + th // 2)
+    x, y = rx + int(max_loc[0]), ry + int(max_loc[1])
+    video_annotations.publish_frame_boxes(frame, ((x, y, tw, th),))
+    return (x + tw // 2, y + th // 2)
 
 
 class ClaimTaskRuntime(ClaimOCRRuntime, Protocol):

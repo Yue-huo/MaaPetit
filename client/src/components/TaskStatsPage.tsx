@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { command, query, watchJournal } from '@/services/hostClient';
 import clsx from 'clsx';
 import { SelectDropdown } from './ui/SelectDropdown';
+import { useStatsTab } from '@/hooks/useStatsTab';
 import { TabRail } from './ui/TabRail';
 import { toast } from 'sonner';
 import {
@@ -97,6 +98,14 @@ import {
 const MODE_ORDER: readonly FishingMode[] = ['coastal', 'bazaar_bridge', 'inland_lake', 'spot', 'assist'];
 type SpeciesRarityFilter = 'all' | 'rare' | 'gold' | 'purple' | 'radiant';
 
+interface SpeciesFilters {
+  query: string;
+  sort: 'count' | 'rarity' | 'recent';
+  rarity: SpeciesRarityFilter;
+}
+
+const defaultFilters: SpeciesFilters = { query: '', sort: 'count', rarity: 'all' };
+
 const CreatureWorkbenchModal = lazy(async () => {
   const module = await import('./CreatureWorkbenchModal');
   return { default: module.CreatureWorkbenchModal };
@@ -129,8 +138,9 @@ export function TaskStatsPage({ onClose }: { onClose: () => void }) {
   const assistRunning = useExplorationStore((state) => state.enabled && state.status === 'running');
   const liveActive = anyTaskRunning || assistRunning;
 
-  const [activeTab, setActiveTab] = useState<'daily' | 'overview'>('daily');
-  const [reportKind, setReportKind] = useState<StatsReportKind>('fish');
+  const [activeTab, setActiveTab] = useStatsTab('view', ['daily', 'overview'], 'daily');
+  const [reportKind, setReportKind] = useStatsTab('report', ['fish', 'shore', 'insect'], 'fish');
+  const contentRef = useRef<HTMLDivElement>(null);
   const [monthKey, setMonthKey] = useState<string>(() => todayKey.slice(0, 7));
   const [selectedDay, setSelectedDay] = useState<string>(todayKey);
   const [pendingClearTarget, setPendingClearTarget] = useState<
@@ -149,9 +159,16 @@ export function TaskStatsPage({ onClose }: { onClose: () => void }) {
   const [removingUid, setRemovingUid] = useState(false);
   const [error, setError] = useState('');
   const [harvestError, setHarvestError] = useState('');
-  const [speciesQuery, setSpeciesQuery] = useState('');
-  const [speciesSort, setSpeciesSort] = useState<'count' | 'rarity' | 'recent'>('count');
-  const [speciesRarityFilter, setSpeciesRarityFilter] = useState<SpeciesRarityFilter>('all');
+  const [filters, setFilters] = useState<Record<StatsReportKind, SpeciesFilters>>({
+    fish: defaultFilters, shore: defaultFilters, insect: defaultFilters,
+  });
+  const { query: speciesQuery, sort: speciesSort, rarity: speciesRarityFilter } = filters[reportKind];
+  const updateFilters = (patch: Partial<SpeciesFilters>) => {
+    setFilters(prev => ({ ...prev, [reportKind]: { ...prev[reportKind], ...patch } }));
+  };
+  const setSpeciesQuery = (query: string) => updateFilters({ query });
+  const setSpeciesSort = (sort: SpeciesFilters['sort']) => updateFilters({ sort });
+  const setSpeciesRarityFilter = (rarity: SpeciesRarityFilter) => updateFilters({ rarity });
   const [overviewHourlyMetric, setOverviewHourlyMetric] = useState<'catches' | 'rate'>('catches');
   const [previewCreatureId, setPreviewCreatureId] = useState<string | null>(null);
   const { t, i18n } = useTranslation();
@@ -613,6 +630,10 @@ export function TaskStatsPage({ onClose }: { onClose: () => void }) {
     };
   }, [activeTab, data?.stats, insectLedger, selectedDay, shoreLedger]);
 
+  useEffect(() => {
+    if (contentRef.current) contentRef.current.scrollTop = 0;
+  }, [activeTab, reportKind]);
+
   const shiftMonth = (base: string, delta: number) => {
     const [y, m] = base.split('-').map(Number);
     const d = new Date(Date.UTC(y, (m || 1) - 1 + delta, 1));
@@ -856,51 +877,38 @@ export function TaskStatsPage({ onClose }: { onClose: () => void }) {
 
       {/* 报告类型切换条：渔获报告 / 赶海报告 / 捕虫报告 */}
       <div className="shrink-0 border-b border-border bg-bg-elevated/60 px-3 py-2 md:px-6 flex flex-wrap items-center justify-between gap-2">
-        <div
-          role="tablist"
-          aria-label={t('stats.page.reportKinds.label')}
-          className="inline-flex max-w-full items-center gap-1 overflow-x-auto overflow-y-hidden overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden rounded-[9px] border border-border bg-bg-canvas p-0.5 shadow-[var(--mp-shadow-ctrl)]"
-        >
-          {(
-            [
-              { id: 'fish', label: t('stats.page.reportKinds.fish'), icon: Fish, count: reportBadges.fish },
-              { id: 'shore', label: t('stats.page.reportKinds.shore'), icon: Shell, count: reportBadges.shore },
-              { id: 'insect', label: t('stats.page.reportKinds.insect'), icon: Bug, count: reportBadges.insect },
-            ] as const
-          ).map(({ id, label, icon: Icon, count }) => {
+        <TabRail<StatsReportKind>
+          ariaLabel={t('stats.page.reportKinds.label')}
+          activeId={reportKind}
+          onSelect={setReportKind}
+          className="max-w-full"
+          layoutKey={`${lang}:${reportBadges.fish}:${reportBadges.shore}:${reportBadges.insect}`}
+          items={([
+            { id: 'fish', icon: Fish },
+            { id: 'shore', icon: Shell },
+            { id: 'insect', icon: Bug },
+          ] as const).map(({ id, icon: Icon }) => {
+            const count = reportBadges[id];
             const active = reportKind === id;
-            return (
-              <button
-                key={id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => setReportKind(id)}
-                className={clsx(
-                  'inline-flex h-7 items-center gap-1.5 rounded-[7px] px-2.5 text-xs font-medium transition-colors whitespace-nowrap',
-                  active
-                    ? 'bg-bg-elevated text-text-primary font-semibold shadow-sm border border-border'
-                    : 'text-text-secondary hover:text-text-primary border border-transparent',
-                )}
-              >
-                <Icon className={clsx('h-3.5 w-3.5 shrink-0', active ? 'text-accent' : 'text-text-muted')} />
-                <span>{label}</span>
-                {count > 0 && (
-                  <span
-                    className={clsx(
-                      'rounded-full px-1.5 py-0.2 text-[10px] tabular-nums',
-                      active
-                        ? 'bg-[var(--mp-accent-soft)] text-accent font-semibold'
-                        : 'bg-bg-hover text-text-muted',
-                    )}
-                  >
-                    {count.toLocaleString(lang)}
-                  </span>
-                )}
-              </button>
-            );
+            return {
+              id,
+              content: (
+                <span className="inline-flex items-center gap-1.5 align-middle">
+                  <Icon className={clsx('h-3.5 w-3.5 shrink-0', active ? 'text-accent' : 'text-text-muted')} />
+                  <span>{t(`stats.page.reportKinds.${id}`)}</span>
+                  {count > 0 && (
+                    <span className={clsx(
+                      'rounded-full px-1.5 text-[10px] tabular-nums',
+                      active ? 'bg-[var(--mp-accent-soft)] text-accent font-semibold' : 'bg-bg-hover text-text-muted',
+                    )}>
+                      {count.toLocaleString(lang)}
+                    </span>
+                  )}
+                </span>
+              ),
+            };
           })}
-        </div>
+        />
         {!isMobile && reportKind !== 'fish' && (
           <span className="text-xs text-text-muted">
             {t('stats.page.reportKinds.harvestHint')}
@@ -1058,7 +1066,7 @@ export function TaskStatsPage({ onClose }: { onClose: () => void }) {
       )}
 
       {/* 主滚动区域 */}
-      <div className="flex-1 min-h-0 overflow-y-auto px-3 py-3 md:px-6 md:py-5 flex flex-col">
+      <div ref={contentRef} className="mp-stats-scroll flex-1 min-h-0 overflow-y-auto px-3 py-3 md:px-6 md:py-5 flex flex-col">
         {activeTab === 'daily' ? (
           reportKind === 'fish' ? (
             <FishingReportPanel

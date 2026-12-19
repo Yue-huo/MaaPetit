@@ -9,6 +9,8 @@ import type { FishingOverlayShowMode } from '@/types/config';
 import type { Instance, ProjectInterface, SelectedTask } from '@/types/interface';
 import { createOverlaySyncQueue, type OverlaySyncQueue } from '@/utils/fishingOverlayProtocol';
 import { isTauri, isWindowsOS } from '@/utils/paths';
+import { toast } from 'sonner';
+import i18n from '@/i18n';
 import { loggers } from '@/utils/logger';
 
 const FISHING_TASK_ENTRIES = new Set([
@@ -191,6 +193,16 @@ export function useFishingOverlaySync(ready: boolean) {
     if (!trackActive) return;
     let disposed = false;
     const unlisteners: Array<() => void> = [];
+
+    void listen('fishing-overlay-capture-failed', () => {
+      if (disposed) return;
+      const message = i18n.t('settings.fishingOverlayCaptureFailed');
+      loggers.app.warn(message);
+      toast.warning(message, { id: 'fishing-overlay-capture-failed', duration: 10000 });
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlisteners.push(fn);
+    });
 
     void listen<{
       placementMode?: string;

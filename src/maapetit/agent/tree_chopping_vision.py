@@ -21,6 +21,7 @@ import zlib
 import cv2
 import numpy as np
 
+from maapetit.agent import video_annotations
 from maapetit.agent.daily.runtime import RESOURCE
 from maapetit.agent.fishing_vision import (
     DIM_ROD_CC_THRESHOLD,
@@ -1856,7 +1857,8 @@ def observe_forward_view(
                     break
             if merged:
                 break
-    for _lbls, cx, cy, area, x0, x1, _y0, _y1 in pieces:
+    tile_boxes = []
+    for _lbls, cx, cy, area, x0, x1, y0, y1 in pieces:
         if area < 200:
             continue
         dx = cx - float(ox)
@@ -1870,6 +1872,7 @@ def observe_forward_view(
             side = "ahead" if dy <= -45.0 else "center"
         else:
             continue
+        tile_boxes.append((x0, y0, x1 - x0, y1 - y0))
         tiles.append(
             ForwardChopTile(
                 center_xy=(cx, cy),
@@ -1881,6 +1884,7 @@ def observe_forward_view(
                 x1=x1,
             )
         )
+    video_annotations.publish_frame_boxes(frame, tile_boxes)
     tiles.sort(key=lambda t: abs(t.dy))
 
     # 4. Road within about one row of the feet further out than the neighbor cells (hidden-corner evidence).

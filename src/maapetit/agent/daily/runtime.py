@@ -174,6 +174,7 @@ class PopupCooldowns:
 
 
 class Runtime:
+    retry_empty_capture = False
     display_profile = DisplayProfile.WINDOWED
     frame_viewport: GameViewport | None = None
     _viewport_generation: int | None = None
@@ -269,6 +270,14 @@ class Runtime:
         job = self.controller.post_screencap()
         job.wait()
         frame = self.controller.cached_image if job.succeeded else None
+        # FramePool can briefly return an empty frame. Retry before parse_frame
+        # triggers the session safety stop, never reusing a failed job's cache.
+        if self.retry_empty_capture and (frame is None or frame.size == 0):
+            self.sleep(0.05)
+            self._foreground_guard()
+            job = self.controller.post_screencap()
+            job.wait()
+            frame = self.controller.cached_image if job.succeeded else None
         elapsed_ms = (_wall_time.perf_counter() - t0) * 1000.0
         if session is not None and stop_on_bad_frame:
             viewport, valid_frame = session.parse_frame(frame)
@@ -700,9 +709,9 @@ class Runtime:
         anchor: str = "auto",
         unfiltered: bool = False,
     ) -> list[OCRHit]:
-        image = self.capture() if frame is None else frame
+        source = self.capture() if frame is None else frame
         search = self._search_roi(roi, anchor)
-        image, ocr_roi, scale_back = _desquash_ocr_input(image, search, self.capture_horizontal_scale)
+        image, ocr_roi, scale_back = _desquash_ocr_input(source, search, self.capture_horizontal_scale)
         override = {
             "MaaPetit_Daily_OCR": {
                 "roi": ocr_roi,
@@ -719,6 +728,8 @@ class Runtime:
         hits = _extract_ocr_hits(detail, unfiltered=unfiltered)
         if scale_back != 1.0:
             hits = [OCRHit(h.text, _rescale_box(h.box, scale_back), h.score) for h in hits]
+        if hits:
+            video_annotations.publish_frame_boxes(source, (hit.box for hit in hits))
         return hits
 
     def find_text(

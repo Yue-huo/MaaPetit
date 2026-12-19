@@ -683,9 +683,6 @@ impl TaskGroup {
     pub fn stopped(&self) -> bool {
         self.reservation.stop.requested()
     }
-    pub fn stop_reason(&self) -> Option<crate::StopReason> {
-        self.reservation.stop.reason()
-    }
     pub fn exit_requested(&self) -> bool {
         self.reservation.stop.exit_requested()
     }

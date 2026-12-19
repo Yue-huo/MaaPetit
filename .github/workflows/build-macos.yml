@@ -99,7 +99,7 @@ jobs:
     needs: [build-primary]
     if: >-
       !cancelled() &&
-      needs.build-primary.result == 'failure' &&
+      (needs.build-primary.result == 'failure' || needs.build-primary.result == 'cancelled') &&
       needs.build-primary.outputs.acquired != 'true'
     runs-on: macos-26
     timeout-minutes: 60
@@ -176,9 +176,9 @@ jobs:
     if: >-
       !cancelled() &&
       format('{0}', inputs.publish_release) != 'false' &&
-      needs.build-primary.result == 'failure' &&
+      (needs.build-primary.result == 'failure' || needs.build-primary.result == 'cancelled') &&
       needs.build-primary.outputs.acquired != 'true' &&
-      needs.build-fallback.result == 'failure' &&
+      (needs.build-fallback.result == 'failure' || needs.build-fallback.result == 'cancelled') &&
       needs.build-fallback.outputs.acquired != 'true' &&
       (inputs.attempt == '' || inputs.attempt == '1' || inputs.attempt == '2') &&
       (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/'))

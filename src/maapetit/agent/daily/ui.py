@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from typing import Sequence
 
+from maapetit.agent import video_annotations
 from maapetit.agent.img_types import Frame
 from maapetit.agent.zh_text import normalize_zh_ocr
 from .catalog import PHONE_APPS
@@ -53,6 +54,8 @@ class GameUI:
     def is_main_hud(self, frame: Frame | None = None) -> bool:
         image = self.runtime.capture() if frame is None else frame
         detail = self.runtime.context.run_recognition("MaaPetit_MainDetected", image)
+        if detail and detail.hit and (box := getattr(detail, "box", None)) is not None:
+            video_annotations.publish_frame_boxes(image, (box,))
         return bool(detail and detail.hit)
 
     def is_phone_open(self, frame: Frame | None = None) -> bool:

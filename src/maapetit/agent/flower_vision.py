@@ -260,6 +260,7 @@ class Stack:
     bud: bool
     count: int | None
     center: Point
+    card_size: tuple[int, int] = (80, 80)
 
 
 def _features(tiles):
@@ -400,7 +401,7 @@ class FlowerVision:
             if match is not None:
                 x, y, w, h = box
                 result.append(Stack(self.names[match//2], match % 2 == 0,
-                                    self._count(tile), (x+w//2, y+h//2)))
+                                    self._count(tile), (x+w//2, y+h//2), (w, h)))
         return result
 
     def _identify(self, tile):

@@ -125,7 +125,7 @@ it('keeps fishing statistics enabled in both detail modes', () => {
   expect(compactToggle).not.toContain('disabled=""');
   expect(activeDetailLabel(compact)).toBe('notificationReport.detailCompact');
   expect(compact).toContain('✗ 失败：#2 领取飞件箱');
-  expect(compact).toContain('✓ 成功 1/2：#1');
+  expect(compact).toContain('✓ 成功 1/2：#1 星空街市绕桥自动钓鱼');
   expect(compact).toContain('渔获 48 · 96 条/时 · 进食 2 次');
   expect(compact).toContain('炫彩 1 · 金品质 3 · 紫品质 7');
   expect(compact).toContain('MaaPetit 敬上');
@@ -137,7 +137,7 @@ it('keeps fishing statistics enabled in both detail modes', () => {
   const detailed = renderToStaticMarkup(createElement(NotificationSection));
   expect(detailed).toContain('【任务失败】定时 · 12-16');
   expect(detailed).toContain('✗ 失败 1 项：#2 领取飞件箱');
-  expect(detailed).toContain('✓ 成功 1 项：#1');
+  expect(detailed).toContain('✓ 成功 1 项：#1 星空街市绕桥自动钓鱼');
   expect(detailed).toContain('效率 96 条/时');
   expect(detailed).toContain('进食 2 次');
   expect(detailed).toContain('炫彩 1｜金鳟 ×1');
@@ -249,9 +249,9 @@ it('does not infer missing credentials or expose desktop-only links on the web',
 it('matches the host language fallback and omits disabled statistics', () => {
   expect(reportPreview('ja-JP', 'detailed', false)).toMatchObject({
     title: 'Failed · Scheduled · 12-16',
-    content: '09:00–09:35 · about 35 min\n──────────\n✗ Failed 1: #2 Claim Mailbox\n✓ Succeeded 1: #1\nCheck the local run history\n\nRegards, MaaPetit',
+    content: '09:00–09:35 · about 35 min\n──────────\n✗ Failed 1: #2 Claim Mailbox\n✓ Succeeded 1: #1 Galactic Bazaar Bridge Auto-Fishing\nCheck the local run history\n\nRegards, MaaPetit',
   });
-  expect(reportPreview('system', 'compact', false).content).toBe('09:00–09:35 · 约 35 分钟\n✗ 失败：#2 领取飞件箱\n✓ 成功 1/2：#1\n\nMaaPetit 敬上');
+  expect(reportPreview('system', 'compact', false).content).toBe('09:00–09:35 · 约 35 分钟\n✗ 失败：#2 领取飞件箱\n✓ 成功 1/2：#1 星空街市绕桥自动钓鱼\n\nMaaPetit 敬上');
 });
 
 const hook = { type: 'customWebhook' as const, url: 'https://example.org/private', headers: '', body: '{"text":"{title} {content} {time}"}' };
@@ -295,13 +295,18 @@ it.each(['system', 'zh-CN', 'zh-TW', 'en-US', 'ja-JP', 'ko-KR'])(
   },
 );
 
-it.each(['compact', 'detailed'] as const)('keeps named failures in %s reports without leaking QQ markup', detail => {
+it.each(['compact', 'detailed'] as const)('keeps named jobs in %s reports without leaking QQ markup', detail => {
   for (const include of [true, false]) {
     const failure = reportPreview('zh-CN', detail, include);
     const md = reportMarkdownPreview(failure);
     expect(md).toContain('❌');
     expect(md).toContain('：#2 领取飞件箱');
+    expect(md).toContain('：#1 星空街市绕桥自动钓鱼');
     expect(failure.content).toContain('：#2 领取飞件箱');
+    expect(failure.content).toContain('：#1 星空街市绕桥自动钓鱼');
+    const english = reportPreview('en-US', detail, include);
+    expect(english.content).toContain('#1 Galactic Bazaar Bridge Auto-Fishing');
+    expect(reportMarkdownPreview(english)).toContain('#1 Galactic Bazaar Bridge Auto-Fishing');
     expect(failure.content).not.toMatch(/❌|🎣|###|\*\*/);
     expect(md.includes('进食 2 次')).toBe(include);
     expect(failure.content.includes('进食 2 次')).toBe(include);

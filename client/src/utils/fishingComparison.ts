@@ -189,6 +189,7 @@ export function calcPctDelta(current: number, baseline: number): number | null {
 }
 
 export interface ComparableFishingSession {
+  meta?: FishingSessionEntry['meta'];
   id: string;
   sessionId: string;
   dayKey: string;
@@ -262,6 +263,7 @@ export function extractComparableSessions(
       const appVersion = normalizeAppVersionTag(s.app_version);
 
       rawList.push({
+        meta: s.meta,
         id: s.id || `${dayKey}-${s.session_id || i}`,
         sessionId: s.session_id || `${dayKey}-${i}`,
         dayKey,

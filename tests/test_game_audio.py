@@ -1497,7 +1497,8 @@ class TestWasapiStream(unittest.TestCase):
     def test_wait_wakes_on_the_stream_event_and_times_out_otherwise(self) -> None:
         stream, client, _ = self._stream([])
         started = time.perf_counter()
-        stream.wait(0.03)
+        # Windows' default 15.625 ms timer tick can wake WaitForSingleObject up to one tick early.
+        stream.wait(0.05)
         self.assertGreaterEqual(time.perf_counter() - started, 0.02)
         _set_event(client.event)  # what the engine does when a packet is ready
         started = time.perf_counter()
