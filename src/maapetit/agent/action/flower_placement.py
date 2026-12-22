@@ -94,6 +94,7 @@ def parse_targets(params, names) -> list[Target]:
 
 MAX_PLACEMENT_SIDE = 15
 MAX_PREVIEW_RETRIES = 2
+MAX_TAB_RETRIES = 2
 DRAG_CLEARANCE_PX = 100
 DRAG_SIDE = 60
 DRAG_TOP = 50
@@ -369,17 +370,42 @@ class FlowerPlacement:
             # Use the final view for row alignment. Only the held view decides placement.
             self.align_rows(self.hover_grid(), rows, cols)
 
-    def current_menu(self):
-        # Moving away clears hover tooltips. Wait for the tab transition before deciding.
+    def current_menu(self, *, expected=("items", "plants", "flowers")):
+        # A menu can still be readable while showing the pre-click tab.
         frame = self.park()
         stage = self.vision.menu_stage(frame)
-        if not stage:
-            self.rt.sleep(.45)
+        for _ in range(2):
+            if stage in expected:
+                break
+            self.rt.sleep(.25)
             frame = self.capture()
             stage = self.vision.menu_stage(frame)
         if not stage:
             raise PlacementError("无法确认当前步骤，请展开星球建设的「物品」底栏。")
         return stage, frame
+
+    def open_next_tab(self, stage, frame):
+        if stage == "items":
+            button, label, expected = "plant", "「植物」", ("plants", "flowers")
+        else:
+            button, label, expected = "flower", "花卉栏", ("flowers",)
+        self.log(f"正在打开{label}。")
+        for attempt in range(MAX_TAB_RETRIES + 1):
+            if self.rt.stopped:
+                raise TaskStopped("已停止打开花卉栏。")
+            # The tabs move when the second row opens. Never reuse a prior click point.
+            point = self.vision.button(frame, button)
+            if not point:
+                raise PlacementError(f"未识别到{label}按钮，请检查游戏界面。")
+            if attempt:
+                self.log(f"仍在原分类，正在重试打开{label}（{attempt}/{MAX_TAB_RETRIES}）。")
+            self.click(point)
+            current, frame = self.current_menu(expected=expected)
+            if current in expected:
+                return current, frame
+            if current != stage:
+                break
+        raise PlacementError(f"未能打开{label}，请检查游戏界面后重试。")
 
     def return_to_items(self, frame):
         """Leave another construction category (e.g. Road) for the Items category."""
@@ -420,16 +446,8 @@ class FlowerPlacement:
         if reset_heading:
             self.reset_heading()
         stage, frame = self.current_menu()
-        if stage == "items":
-            self.log("已在星球建设，正在打开「植物」。")
-            self.click(self.vision.button(frame, "plant"))
-            stage, frame = self.current_menu()
-        if stage == "plants":
-            self.log("已在「植物」，正在打开花卉栏。")
-            self.click(self.vision.button(frame, "flower"))
-            stage, frame = self.current_menu()
-        if stage != "flowers":
-            raise PlacementError("没有进入花卉栏，请检查游戏界面。")
+        while stage != "flowers":
+            stage, frame = self.open_next_tab(stage, frame)
         self.log("已确认花卉栏。")
         return frame
 

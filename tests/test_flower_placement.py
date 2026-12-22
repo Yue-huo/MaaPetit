@@ -754,6 +754,115 @@ def test_resume_at_visible_menu_without_toggling_completed_steps(start, key_pres
     rt.swipe.assert_not_called()
 
 
+@pytest.mark.parametrize(("sy", "sx"), [(1., 1.), (.9, 1.), (1., .744)])
+def test_snow_menu_uses_letter_contrast_without_assuming_a_selected_tab(sy, sx):
+    vision = FlowerVision(sy, sx)
+    # Both the snow and the glyphs pass the original white mask.
+    frame = np.full((720, 1280, 3), (202, 218, 223), np.uint8)
+    plant = (round(797*sx), 720-round(203*sy))
+    flower = (round(265*sx), 720-round(142*sy))
+    ten = (1280-round(110*sx), round(131*sy))
+
+    def draw(name, point, ink=(217, 250, 255), background=None):
+        glyph = cv2.resize(vision.ui[name], None, fx=sx, fy=sy, interpolation=cv2.INTER_AREA)
+        h, w = glyph.shape
+        x, y = point[0]-w//2, point[1]-h//2
+        patch = frame[y:y+h, x:x+w]
+        if background is not None:
+            patch[:] = background
+        patch[glyph > 127] = ink
+
+    draw("selector", (1280-round(50*sx), round(131*sy)), background=(63, 69, 71))
+    assert vision.menu_stage(frame) is None
+    assert vision.button(frame, "flower") is None
+    assert vision.button(frame, "ten") is None
+    draw("plant", plant)
+    draw("ten", ten)
+    assert vision.button(frame, "plant") == plant
+    assert vision.button(frame, "ten") == ten
+    assert vision.menu_stage(frame) == "items"
+
+    x, y = plant
+    underline = frame[y+round(15*sy):y+round(21*sy), x-18:x+18]
+    underline[:] = (95, 231, 255)
+    # Other selected categories also show a yellow disk.
+    axes = (round(24*sx), round(24*sy))
+    cv2.ellipse(frame, (63, flower[1]), axes, 0, 0, 360, (95, 231, 255), -1)
+    cv2.circle(frame, (63, flower[1]), 9, (50, 71, 90), -1)
+    assert vision.menu_stage(frame) is None  # No visible flower button yet.
+    draw("flower", flower)
+    assert vision.button(frame, "flower") == flower
+    assert vision.menu_stage(frame) == "plants"
+    assert vision.menu_stage(cv2.convertScaleAbs(frame, alpha=.65, beta=90)) == "plants"
+    cv2.ellipse(frame, flower, axes, 0, 0, 360, (95, 231, 255), -1)
+    draw("flower", flower, ink=(50, 71, 90))
+    assert vision.menu_stage(frame) == "flowers"
+    assert vision.menu_stage(cv2.convertScaleAbs(frame, alpha=.65, beta=90)) == "flowers"
+    # The menu is still fading in after a recall.
+    underline[:] = (89, 178, 195)
+    cv2.ellipse(frame, flower, axes, 0, 0, 360, (88, 190, 193), -1)
+    draw("flower", flower, ink=(55, 78, 92))
+    assert vision.menu_stage(frame) == "flowers"
+
+
+def tab_sequence(frames):
+    rt = Mock(stopped=False)
+    rt.capture.side_effect = frames
+    run = FlowerPlacement(rt)
+    run.vision = Mock()
+    run.vision.menu_stage.side_effect = lambda frame: frame[0]
+    run.vision.button.side_effect = lambda frame, name: frame[1] if name in ("plant", "flower") else None
+    return run
+
+
+def test_late_tab_transitions_do_not_repeat_a_click():
+    items = ("items", (797, 560))
+    plants = ("plants", (265, 578))
+    flowers = ("flowers", None)
+    loading = (None, None)
+    run = tab_sequence([items, items, loading, plants, plants, flowers])
+    assert run.open_flowers(items) == flowers
+    assert [c.args for c in run.rt.click.call_args_list] == [items[1], plants[1]]
+
+
+def test_tab_retries_use_fresh_positions_and_separate_budgets():
+    items = ("items", (797, 560))
+    moved = ("items", (798, 517))
+    plants = ("plants", (265, 578))
+    flowers = ("flowers", None)
+    run = tab_sequence([items] * 3 + [moved] * 4 + [plants] * 7 + [flowers])
+    assert run.open_flowers(items) == flowers
+    assert [c.args for c in run.rt.click.call_args_list] == [items[1], moved[1], moved[1]] + [plants[1]] * 3
+
+
+@pytest.mark.parametrize(("stage", "label"), [("items", "植物"), ("plants", "花卉栏")])
+def test_unchanged_menu_stops_at_the_failed_tab(stage, label):
+    initial = (stage, (797, 560) if stage == "items" else (265, 578))
+    run = tab_sequence([initial] * 10)
+    with pytest.raises(PlacementError, match=label):
+        run.open_flowers(initial)
+    assert [c.args for c in run.rt.click.call_args_list] == [initial[1]] * 3
+    run.rt.press_key.assert_not_called()
+    run.rt.drag_with_preview.assert_not_called()
+
+
+@pytest.mark.parametrize("last", [(None, None), ("items", (797, 560)), ("plants", None)])
+def test_unconfirmed_or_changed_tab_never_reuses_old_coordinates(last):
+    plants = ("plants", (265, 578))
+    run = tab_sequence([plants, plants, plants, last])
+    with pytest.raises(PlacementError):
+        run.open_flowers(plants)
+    run.rt.click.assert_called_once_with(*plants[1], post_delay=.55)
+
+
+def test_stop_during_tab_confirmation_prevents_retry():
+    items = ("items", (797, 560))
+    run = tab_sequence([items, items, TaskStopped("stop")])
+    with pytest.raises(TaskStopped):
+        run.open_flowers(items)
+    run.rt.click.assert_called_once_with(*items[1], post_delay=.55)
+
+
 def test_unrecognized_screen_never_toggles_construction():
     rt = Mock(stopped=False)
     rt.ui.is_main_hud.return_value = False

@@ -283,6 +283,15 @@ def _mask(area, low, high):
     return cv2.inRange(area, np.array(low, np.uint8), np.array(high, np.uint8))
 
 
+def _tab_yellow(area):
+    # The underline and disk fade during transitions. Use their channel
+    # separation to distinguish faded yellow from bright snow and grass.
+    b, g, r = cv2.split(area)
+    yellow = _mask(area, (50, 170, 185), (170, 255, 255))
+    yellow[(cv2.subtract(g, b) < 60) | (r < g)] = 0
+    return yellow
+
+
 def _rects(mask):
     return sorted(tuple(cv2.boundingRect(c)) for c in
                   cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0])
@@ -306,22 +315,27 @@ class FlowerVision:
             return self._match(frame[:110, :275], name, frame, (0, 0))
         x1, y1, x2, y2 = {
             "plant": (410, 472, 1100, 590), "flower": (25, 536, 495, 610),
-            "ten": (1070, 75, 1210, 200), "selector": (1160, 75, 1275, 200),
+            "ten": (1070, 75, 1280-round(70*self.sx), 200), "selector": (1160, 75, 1275, 200),
         }[name]
         roi = frame[y1:y2, x1:x2]
         if name == "flower":
             # Selected tab has a dark brown silhouette on a yellow disk.
-            dark = _mask(roi, (30, 50, 67), (75, 92, 112))
-            yellow = _mask(roi, (50, 190, 215), (150, 255, 255))
+            yellow = _tab_yellow(roi)
             for x, y, w, h in _rects(yellow):
                 if 39*self.sx <= w <= 56*self.sx and 39*self.sy <= h <= 56*self.sy:
-                    # The other selected subcategories are also yellow, so match the glyph.
-                    roi_mask = dark[y:y+h, x:x+w]
-                    p = self._match(roi_mask, name, frame, (x1 + x, y1 + y))
+                    # Match the dark glyph against its disk, regardless of exposure.
+                    glyph = 255 - cv2.cvtColor(roi[y:y+h, x:x+w], cv2.COLOR_BGR2GRAY)
+                    p = self._match(glyph, name, frame, (x1 + x, y1 + y))
                     if p:
                         return int(x1+x+p[0]), int(y1+y+p[1])
         mask = _mask(roi, (160, 200, 210), (255, 255, 255))
         p = self._match(mask, name, frame, (x1, y1))
+        if p is None:
+            # Snow can pass the same white mask as the lettering. Match the
+            # contrast in the highlights, keeping the blue floor to reject gold.
+            gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
+            highlights = np.where(roi[:, :, 0] >= 160, np.maximum(gray, 190) - 190, 0)
+            p = self._match(highlights, name, frame, (x1, y1))
         return (x1+p[0], y1+p[1]) if p else None
 
     def _match(self, image, name, frame=None, offset=(0, 0)) -> Point | None:
@@ -343,7 +357,7 @@ class FlowerVision:
             return False
         x, y = pos
         area = frame[y-18:y+18, x-18:x+18]
-        return bool(_mask(area, (50, 190, 215), (150, 255, 255)).mean() > 95)
+        return bool(_tab_yellow(area).mean() > 95)
 
     def menu_stage(self, frame) -> str | None:
         """Recognize construction, Plants and Flowers from their selected controls."""
@@ -353,7 +367,7 @@ class FlowerVision:
         x, y = plant
         # The selected Plants tab is underlined even when a tooltip obscures the flower.
         underline = frame[y+round(14*self.sy):y+round(23*self.sy), x-13:x+13]
-        if _mask(underline, (50, 190, 215), (150, 255, 255)).mean() < 65:
+        if _tab_yellow(underline).mean() < 65:
             return "items"
         if not self.button(frame, "flower"):
             return None
