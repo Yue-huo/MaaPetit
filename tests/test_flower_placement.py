@@ -794,8 +794,15 @@ def test_snow_menu_uses_letter_contrast_without_assuming_a_selected_tab(sy, sx):
     assert vision.button(frame, "flower") == flower
     assert vision.menu_stage(frame) == "plants"
     assert vision.menu_stage(cv2.convertScaleAbs(frame, alpha=.65, beta=90)) == "plants"
+    # Warm ground can look like the selected disk behind a white, inactive flower.
+    cv2.ellipse(frame, flower, axes, 0, 0, 360, (110, 180, 190), -1)
+    draw("flower", flower)
+    assert vision.button(frame, "flower") == flower
+    assert not vision.flowers_open(frame)
+    assert vision.menu_stage(frame) == "plants"
     cv2.ellipse(frame, flower, axes, 0, 0, 360, (95, 231, 255), -1)
     draw("flower", flower, ink=(50, 71, 90))
+    assert vision.flowers_open(frame)
     assert vision.menu_stage(frame) == "flowers"
     assert vision.menu_stage(cv2.convertScaleAbs(frame, alpha=.65, beta=90)) == "flowers"
     # The menu is still fading in after a recall.

@@ -12,6 +12,7 @@ from maapetit.agent import video_annotations
 from maapetit.paths import app_root
 
 DATA = app_root() / "resource" / "data"
+FLOWER_TAB_ROI = (25, 536, 495, 610)
 HEADER_BOTTOM = 70
 BOTTOM_SHADE_Y = 600  # Inventory gradient in the normalized 720p drag view.
 MIN_GRID_JUNCTIONS = 9
@@ -314,20 +315,10 @@ class FlowerVision:
             # Toolbar icons are full color and change slots when the category or tool changes.
             return self._match(frame[:110, :275], name, frame, (0, 0))
         x1, y1, x2, y2 = {
-            "plant": (410, 472, 1100, 590), "flower": (25, 536, 495, 610),
+            "plant": (410, 472, 1100, 590), "flower": FLOWER_TAB_ROI,
             "ten": (1070, 75, 1280-round(70*self.sx), 200), "selector": (1160, 75, 1275, 200),
         }[name]
         roi = frame[y1:y2, x1:x2]
-        if name == "flower":
-            # Selected tab has a dark brown silhouette on a yellow disk.
-            yellow = _tab_yellow(roi)
-            for x, y, w, h in _rects(yellow):
-                if 39*self.sx <= w <= 56*self.sx and 39*self.sy <= h <= 56*self.sy:
-                    # Match the dark glyph against its disk, regardless of exposure.
-                    glyph = 255 - cv2.cvtColor(roi[y:y+h, x:x+w], cv2.COLOR_BGR2GRAY)
-                    p = self._match(glyph, name, frame, (x1 + x, y1 + y))
-                    if p:
-                        return int(x1+x+p[0]), int(y1+y+p[1])
         mask = _mask(roi, (160, 200, 210), (255, 255, 255))
         p = self._match(mask, name, frame, (x1, y1))
         if p is None:
@@ -352,12 +343,20 @@ class FlowerVision:
         return None
 
     def flowers_open(self, frame) -> bool:
-        pos = self.button(frame, "flower")
-        if not pos:
-            return False
-        x, y = pos
-        area = frame[y-18:y+18, x-18:x+18]
-        return bool(_tab_yellow(area).mean() > 95)
+        # Only the selected tab has a dark flower. A white flower over warm
+        # ground is still a button to click, even when the ground looks yellow.
+        x1, y1, x2, y2 = FLOWER_TAB_ROI
+        roi = frame[y1:y2, x1:x2]
+        yellow = _tab_yellow(roi)
+        for x, y, w, h in _rects(yellow):
+            if not (39*self.sx <= w <= 56*self.sx and 39*self.sy <= h <= 56*self.sy):
+                continue
+            if yellow[y:y+h, x:x+w].mean() <= 95:
+                continue
+            glyph = 255 - cv2.cvtColor(roi[y:y+h, x:x+w], cv2.COLOR_BGR2GRAY)
+            if self._match(glyph, "flower", frame, (x1+x, y1+y)):
+                return True
+        return False
 
     def menu_stage(self, frame) -> str | None:
         """Recognize construction, Plants and Flowers from their selected controls."""
@@ -369,9 +368,9 @@ class FlowerVision:
         underline = frame[y+round(14*self.sy):y+round(23*self.sy), x-13:x+13]
         if _tab_yellow(underline).mean() < 65:
             return "items"
-        if not self.button(frame, "flower"):
-            return None
-        return "flowers" if self.flowers_open(frame) else "plants"
+        if self.flowers_open(frame):
+            return "flowers"
+        return "plants" if self.button(frame, "flower") else None
 
     def selector_open(self, frame, point: Point) -> bool:
         x, y = point
