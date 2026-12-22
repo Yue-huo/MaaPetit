@@ -1,12 +1,17 @@
 """Cooking picker readings refresh individual levels without replacing the scan."""
 
+import json
+
 from maapetit.agent import cuisine_record as record
+from maapetit.agent.backpack_record import INGREDIENTS, read_backpack
 
 
 def test_unseen_levels_remain_unknown_until_read(tmp_path, monkeypatch):
     monkeypatch.setattr(record, "_now", lambda: "2026-12-21T00:00:00Z")
     record.merge_inventory_levels("default", {"41002": {2: 8}, "30161": {0: 0}}, root=tmp_path)
     inventory = record.read_record("default", root=tmp_path)["inventory"]
+    assert read_backpack(tmp_path, "default")["sections"][INGREDIENTS] == inventory
+    assert not record.record_path("default", tmp_path).exists()
     assert inventory["coverage"] == "partial"
     assert "unresolved" not in inventory
     assert inventory["unread_levels"] == {"41002": [1, 3]}
@@ -20,6 +25,23 @@ def test_unseen_levels_remain_unknown_until_read(tmp_path, monkeypatch):
     assert "unresolved" not in inventory
     assert "unread_levels" not in inventory
     assert inventory["items"] == {"41002": [0, 8, 2], "30161": [0]}
+
+
+def test_picker_moves_legacy_inventory_before_the_next_round_deducts_it(tmp_path):
+    key = "CN:111222333"
+    path = record.record_path(key, tmp_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    legacy = {**record.empty_record(), "cooking_level": 7, "inventory": {"items": {"41002": [3, 4, 7]}}}
+    path.write_text(json.dumps(legacy), encoding="utf-8")
+
+    record.merge_inventory_levels(key, {"41002": {1: 12}}, root=tmp_path)
+    own = json.loads(path.read_text(encoding="utf-8"))
+    assert own["cooking_level"] == 7
+    assert "inventory" not in own
+    assert read_backpack(tmp_path, key)["sections"][INGREDIENTS]["items"]["41002"] == [12, 4, 7]
+
+    record.consume_inventory(key, {"41002": {1: 2}}, root=tmp_path)
+    assert record.read_record(key, tmp_path)["inventory"]["items"]["41002"] == [10, 4, 7]
 
 
 def test_picker_preserves_other_levels_and_unrelated_unknowns(tmp_path):

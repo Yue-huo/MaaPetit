@@ -60,13 +60,76 @@ pub fn is_elevated() -> bool {
     }
 }
 
+/// 将 `WTSINFOEX_LEVEL1_W.SessionFlags` 映射为是否锁屏；未知值返回 `None` 以改用兜底检测。
+#[cfg(windows)]
+fn locked_from_session_flags(flags: i32) -> Option<bool> {
+    use windows::Win32::System::RemoteDesktop::{WTS_SESSIONSTATE_LOCK, WTS_SESSIONSTATE_UNLOCK};
+
+    match flags as u32 {
+        WTS_SESSIONSTATE_LOCK => Some(true),
+        WTS_SESSIONSTATE_UNLOCK => Some(false),
+        _ => None,
+    }
+}
+
+/// 通过本地会话管理器读取当前会话的锁屏状态。
+///
+/// 在 OK-Manager 等隔离/子会话中，`OpenInputDesktop` 可能失败，但会话本身并未锁屏；
+/// `WTSSessionInfoEx` 的 `SessionFlags` 直接反映会话的锁定状态，不依赖输入桌面句柄。
+#[cfg(windows)]
+fn query_local_session_locked() -> Option<bool> {
+    use windows::Win32::System::RemoteDesktop::{
+        WTSFreeMemory, WTSQuerySessionInformationW, WTSINFOEXW, WTSSessionInfoEx,
+        WTS_CURRENT_SESSION,
+    };
+
+    let mut buffer = windows::core::PWSTR::null();
+    let mut bytes_returned = 0u32;
+    // SAFETY: 输出指针都指向本栈帧内有效变量；成功后 buffer 由系统分配，长度由 bytes_returned 给出。
+    let ok = unsafe {
+        WTSQuerySessionInformationW(
+            None,
+            WTS_CURRENT_SESSION,
+            WTSSessionInfoEx,
+            &mut buffer,
+            &mut bytes_returned,
+        )
+    }
+    .is_ok();
+    let result = if ok
+        && !buffer.0.is_null()
+        && bytes_returned as usize >= std::mem::size_of::<WTSINFOEXW>()
+    {
+        // SAFETY: 缓冲区长度已核对；WTSINFOEXW 为仅含基础数据的 C 结构。
+        let info = unsafe { (buffer.0 as *const WTSINFOEXW).read_unaligned() };
+        if info.Level == 1 {
+            // SAFETY: Level == 1 时 Data 中的有效成员为 WTSInfoExLevel1。
+            let flags = unsafe { info.Data.WTSInfoExLevel1.SessionFlags };
+            locked_from_session_flags(flags)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    if ok && !buffer.0.is_null() {
+        // SAFETY: buffer 来自 WTSQuerySessionInformationW，只能由 WTSFreeMemory 释放。
+        unsafe { WTSFreeMemory(buffer.0 as *mut core::ffi::c_void) };
+    }
+    result
+}
+
 /// 检查当前 Windows 工作站是否处于锁屏状态（仅 Windows 生效，其他平台恒为 false）
 ///
-/// 原理：锁屏时输入桌面会切换到 Winlogon 安全桌面，普通用户进程无法打开该桌面，
-/// `OpenInputDesktop` 返回 Err；未锁屏时可正常打开 "Default" 输入桌面。
+/// 优先查询本地会话管理器的会话锁屏状态，避免在隔离/子会话中
+/// `OpenInputDesktop` 失败导致误判；查询不可用时回退到输入桌面检测。
 pub fn is_workstation_locked() -> bool {
     #[cfg(windows)]
     {
+        if let Some(locked) = query_local_session_locked() {
+            return locked;
+        }
+
         use winsafe::co::DESKTOP_RIGHTS;
         use winsafe::HDESK;
 
@@ -140,4 +203,17 @@ unsafe extern "system" {
 pub(super) fn mouse_key_down(vk: i32) -> bool {
     // SAFETY: GetAsyncKeyState accepts an integer virtual key and retains no references.
     unsafe { (GetAsyncKeyState(vk) as u16) & 0x8000 != 0 }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_flags_distinguish_lock_from_unknown() {
+        assert_eq!(locked_from_session_flags(0), Some(true));
+        assert_eq!(locked_from_session_flags(1), Some(false));
+        assert_eq!(locked_from_session_flags(-1), None);
+        assert_eq!(locked_from_session_flags(2), None);
+    }
 }

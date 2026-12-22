@@ -411,9 +411,7 @@ def merge_inventory_levels(key: str, readings: Mapping[str, Mapping[int, int]], 
             inventory.pop("carried_at", None)
         inventory["updated_at"] = stamp
         record["updated_at"] = stamp
-        path = record_path(key, root)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        write_json(path, record)
+        _write_record(key, record, root, inventory=True)
 
 
 def consume_inventory(key: str, used: Mapping[str, Mapping[int, int]], *, root: Path | None = None) -> list[str]:
